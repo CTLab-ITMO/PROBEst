@@ -232,6 +232,8 @@ class TorchClassifier(BaseAIModel):
     def predict(self, X):
         X_scaled = self.scaler.transform(X)
         X_tensor = torch.FloatTensor(X_scaled)
+        # Switch to eval mode so dropout layers are disabled during inference
+        self.model.eval()
         with torch.no_grad():
             preds = torch.sigmoid(self.model(X_tensor)).numpy()
         return (preds > 0.5).astype(int)
@@ -239,6 +241,8 @@ class TorchClassifier(BaseAIModel):
     def predict_proba(self, X):
         X_scaled = self.scaler.transform(X)
         X_tensor = torch.FloatTensor(X_scaled)
+        # Switch to eval mode so dropout layers are disabled during inference
+        self.model.eval()
         with torch.no_grad():
             preds = torch.sigmoid(self.model(X_tensor)).numpy()
         return preds

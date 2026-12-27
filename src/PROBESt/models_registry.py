@@ -24,9 +24,12 @@
 # SOFTWARE.
 
 
-import torch
 import torch.nn as nn
 from torch.nn import functional as F
+
+# All architectures below return raw pre-sigmoid logits from forward().
+# TorchClassifier applies nn.BCEWithLogitsLoss during training and torch.sigmoid
+# during inference, so trailing Sigmoid layers would cause a double-sigmoid bug.
 
 # ---------- Shallow small net ----------
 class ShallowNet(nn.Module):
@@ -35,8 +38,7 @@ class ShallowNet(nn.Module):
         self.net = nn.Sequential(
             nn.Linear(input_size, 32),
             nn.ReLU(),
-            nn.Linear(32, 1),
-            nn.Sigmoid()
+            nn.Linear(32, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -50,8 +52,7 @@ class WideNet(nn.Module):
             nn.ReLU(),
             nn.Linear(256, 256),
             nn.ReLU(),
-            nn.Linear(256, 1),
-            nn.Sigmoid()
+            nn.Linear(256, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -77,7 +78,7 @@ class ResidualNet(nn.Module):
         x = F.relu(self.input_layer(x))
         x = self.block1(x)
         x = self.block2(x)
-        return torch.sigmoid(self.output(x))
+        return self.output(x)
 
 # ---------- GAIL-style discriminator ----------
 class GAILDiscriminator(nn.Module):
@@ -88,8 +89,7 @@ class GAILDiscriminator(nn.Module):
             nn.LeakyReLU(0.2),
             nn.Linear(hidden1, hidden2),
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden2, 1),
-            nn.Sigmoid() 
+            nn.Linear(hidden2, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -106,8 +106,7 @@ class GAILDeep(nn.Module):
             nn.LeakyReLU(0.2),
             nn.Linear(hidden2, hidden3),
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden3, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden3, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -121,8 +120,7 @@ class GAILWide(nn.Module):
             nn.LeakyReLU(0.2),
             nn.Linear(hidden1, hidden2),
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden2, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden2, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -139,8 +137,7 @@ class GAILWideDeep(nn.Module):
             nn.LeakyReLU(0.2),
             nn.Linear(hidden2, hidden3),
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden3, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden3, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -156,8 +153,7 @@ class GAILWideDropout(nn.Module):
             nn.Linear(hidden1, hidden2),
             nn.LeakyReLU(0.2),
             nn.Dropout(dropout),
-            nn.Linear(hidden2, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden2, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -173,8 +169,7 @@ class GAILWideBatchNorm(nn.Module):
             nn.Linear(hidden1, hidden2),
             nn.LayerNorm(hidden2),  # Use LayerNorm instead of BatchNorm for batch size 1 compatibility
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden2, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden2, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -188,8 +183,7 @@ class GAILWideExtra(nn.Module):
             nn.LeakyReLU(0.2),
             nn.Linear(hidden1, hidden2),
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden2, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden2, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -205,8 +199,7 @@ class GAILWideBalanced(nn.Module):
             nn.LeakyReLU(0.2),
             nn.Linear(hidden2, hidden3),
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden3, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden3, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -220,8 +213,7 @@ class GAILNarrow(nn.Module):
             nn.LeakyReLU(0.2),
             nn.Linear(hidden1, hidden2),
             nn.LeakyReLU(0.2),
-            nn.Linear(hidden2, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden2, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -237,8 +229,7 @@ class GAILWithDropout(nn.Module):
             nn.Linear(hidden1, hidden2),
             nn.LeakyReLU(0.2),
             nn.Dropout(dropout),
-            nn.Linear(hidden2, 1),
-            nn.Sigmoid()
+            nn.Linear(hidden2, 1)
         )
     def forward(self, x):
         return self.net(x)
@@ -257,4 +248,4 @@ class TabTransformer(nn.Module):
     def forward(self, x):
         x = self.embedding(x).unsqueeze(1)  
         x = self.transformer(x)
-        return torch.sigmoid(self.fc_out(x[:, 0]))
+        return self.fc_out(x[:, 0])
