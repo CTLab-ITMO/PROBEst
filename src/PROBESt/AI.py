@@ -546,17 +546,13 @@ def apply_ai_filtration(
     # Add AI score to DataFrame
     blast_df['ai_score'] = predictions.flatten()
     
-    # Calculate sum score per probe (group by qseqid)
-    if 'qseqid' in blast_df.columns:
-        probe_scores = blast_df.groupby('qseqid')['ai_score'].sum().reset_index()
-        probe_scores.columns = ['qseqid', 'sum_score']
-        blast_df = blast_df.merge(probe_scores, on='qseqid', how='left')
-    else:
-        # Fallback: use first column as probe identifier
-        probe_id_col = blast_df.columns[0]
-        probe_scores = blast_df.groupby(probe_id_col)['ai_score'].sum().reset_index()
-        probe_scores.columns = [probe_id_col, 'sum_score']
-        blast_df = blast_df.merge(probe_scores, on=probe_id_col, how='left')
+    # Aggregate mean predicted hybridization probability per probe (group by qseqid).
+    # Using mean instead of sum decouples per-hit hybridization quality from the
+    # number of matched target strains in True Base.
+    probe_id_col = 'qseqid' if 'qseqid' in blast_df.columns else blast_df.columns[0]
+    probe_scores = blast_df.groupby(probe_id_col)['ai_score'].mean().reset_index()
+    probe_scores.columns = [probe_id_col, 'mean_score']
+    blast_df = blast_df.merge(probe_scores, on=probe_id_col, how='left')
     
     return blast_df
 
@@ -628,25 +624,24 @@ def apply_ai_filtration_to_blast_file(
             fasta_file=fasta_file
         )
         
-        # Filter probes with lower sum scores (better probes)
-        if 'sum_score' not in blast_df_with_scores.columns:
-            print("Warning: Could not calculate sum scores, skipping AI filtration")
+        # Keep probes with higher mean AI scores (model predicts P(valid hybridization), closer to 1 is better)
+        if 'mean_score' not in blast_df_with_scores.columns:
+            print("Warning: Could not calculate mean scores, skipping AI filtration")
             return False
-        
-        # Calculate threshold
+
+        # Compute threshold across unique probes so multi-hit probes do not skew the cutoff
+        probe_means = blast_df_with_scores.groupby('qseqid')['mean_score'].first()
         if threshold_method == "median":
-            threshold = blast_df_with_scores['sum_score'].median()
+            threshold = probe_means.median()
         elif threshold_method == "mean":
-            threshold = blast_df_with_scores['sum_score'].mean()
+            threshold = probe_means.mean()
         else:
             print(f"Warning: Unknown threshold method '{threshold_method}', using median")
-            threshold = blast_df_with_scores['sum_score'].median()
-        
-        # Filter to keep only rows from probes with sum_score <= threshold
-        good_probes = blast_df_with_scores[
-            blast_df_with_scores['sum_score'] <= threshold
-        ]['qseqid'].unique()
-        
+            threshold = probe_means.median()
+
+        # Filter to keep probes with mean_score >= threshold
+        good_probes = probe_means[probe_means >= threshold].index.to_numpy()
+
         # Filter BLAST results to only include good probes
         blast_df_filtered = blast_df_with_scores[
             blast_df_with_scores['qseqid'].isin(good_probes)
