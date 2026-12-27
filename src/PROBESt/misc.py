@@ -26,12 +26,14 @@
 
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import glob
 import gzip
 import pandas as pd
 import numpy as np
-from typing import List, Dict, Optional, TYPE_CHECKING
+from typing import List, Dict, Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from argparse import Namespace
@@ -416,46 +418,208 @@ def load_sequences_from_fasta(fasta_file: str) -> Dict[str, str]:
         return {}
 
 
+_IUPAC_FALLBACK = str.maketrans({
+    'R': 'A', 'Y': 'C', 'S': 'G', 'W': 'A', 'K': 'G', 'M': 'A',
+    'B': 'C', 'D': 'A', 'H': 'A', 'V': 'A', 'N': 'A', 'I': 'G',
+})
+
+
+def _sanitize_iupac(sequence: str) -> str:
+    """Strip gaps and map IUPAC ambiguous bases to canonical nucleotides for ViennaRNA."""
+    return sequence.upper().replace('-', '').translate(_IUPAC_FALLBACK)
+
+
+def _extract_flanked_targets_from_blast_db(
+    blast_df: pd.DataFrame,
+    blast_db: Optional[str],
+    flank_size: int = 15,
+) -> Dict[int, Tuple[str, str, str]]:
+    """Extract (left_flank, target, right_flank) for each BLAST hit using blastdbcmd.
+
+    Builds a contig lookup from ``blastdbcmd -entry all`` so databases created
+    without ``-parse_seqids`` (where entry IDs are ``gnl|BL_ORD_ID|<oid>``) are
+    resolved via their FASTA title prefix.
+    """
+    if not blast_db or blast_df.empty or shutil.which("blastdbcmd") is None:
+        return {}
+
+    try:
+        index_proc = subprocess.run(
+            ["blastdbcmd", "-db", blast_db, "-entry", "all", "-outfmt", "%i\t%l\t%t"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except Exception as exc:
+        print(f"Warning: Could not index BLAST DB '{blast_db}' with blastdbcmd: {exc}")
+        return {}
+
+    # Map possible sseqid representations (entry_id, title token, lcl|-stripped) -> (entry_id, len)
+    entry_lookup: Dict[str, Tuple[str, int]] = {}
+    for line in index_proc.stdout.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) < 2:
+            continue
+        entry_id = parts[0].strip()
+        try:
+            seq_len = int(parts[1].strip())
+        except ValueError:
+            continue
+        entry_lookup[entry_id] = (entry_id, seq_len)
+        if entry_id.startswith("lcl|"):
+            entry_lookup[entry_id[4:]] = (entry_id, seq_len)
+        if len(parts) == 3 and parts[2].strip():
+            title_id = parts[2].strip().split()[0]
+            entry_lookup[title_id] = (entry_id, seq_len)
+            if title_id.startswith("lcl|"):
+                entry_lookup[title_id[4:]] = (entry_id, seq_len)
+
+    # Deduplicate extraction requests across rows sharing the exact locus and strand
+    row_specs: Dict[int, Tuple[Tuple[str, int, int, str], int, int]] = {}
+    unique_requests: List[Tuple[str, int, int, str]] = []
+    seen_requests = set()
+
+    for idx, row in blast_df.iterrows():
+        sseqid = str(row['sseqid'])
+        meta = entry_lookup.get(sseqid)
+        if meta is None and sseqid.startswith("lcl|"):
+            meta = entry_lookup.get(sseqid[4:])
+        if meta is None:
+            continue
+        if pd.isna(row['sstart']) or pd.isna(row['send']):
+            continue
+
+        entry_id, seq_len = meta
+        sstart, send = int(row['sstart']), int(row['send'])
+        s_lo, s_hi = (sstart, send) if sstart <= send else (send, sstart)
+        strand = "plus" if sstart <= send else "minus"
+        # Clamp 1-based inclusive window to sequence bounds
+        win_start = max(1, s_lo - flank_size)
+        win_end = min(seq_len, s_hi + flank_size)
+        req = (entry_id, win_start, win_end, strand)
+        row_specs[idx] = (req, s_lo, s_hi)
+        if req not in seen_requests:
+            seen_requests.add(req)
+            unique_requests.append(req)
+
+    if not unique_requests:
+        return {}
+
+    fetched: Dict[Tuple[str, int, int, str], str] = {}
+    batch_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as tmp:
+            for entry_id, win_start, win_end, strand in unique_requests:
+                tmp.write(f"{entry_id} {win_start}-{win_end} {strand}\n")
+            batch_path = tmp.name
+
+        batch_proc = subprocess.run(
+            ["blastdbcmd", "-db", blast_db, "-entry_batch", batch_path, "-outfmt", "%s"],
+            capture_output=True,
+            text=True,
+        )
+        lines = [ln.strip().upper() for ln in batch_proc.stdout.splitlines() if ln.strip()]
+        if batch_proc.returncode == 0 and len(lines) == len(unique_requests):
+            for req, seq in zip(unique_requests, lines):
+                fetched[req] = seq
+        else:
+            # Fallback to single-entry extraction if batch fails or output count mismatches
+            for req in unique_requests:
+                entry_id, win_start, win_end, strand = req
+                proc = subprocess.run(
+                    [
+                        "blastdbcmd", "-db", blast_db,
+                        "-entry", entry_id,
+                        "-range", f"{win_start}-{win_end}",
+                        "-strand", strand,
+                        "-outfmt", "%s",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    fetched[req] = "".join(proc.stdout.split()).upper()
+    except Exception as exc:
+        print(f"Warning: Failed to extract flanking sequences from BLAST DB: {exc}")
+    finally:
+        if batch_path and os.path.exists(batch_path):
+            os.unlink(batch_path)
+
+    # Slice (left_flank, target, right_flank) in 5'->3' orientation of the hit strand
+    results: Dict[int, Tuple[str, str, str]] = {}
+    for idx, (req, s_lo, s_hi) in row_specs.items():
+        full_seq = fetched.get(req)
+        if not full_seq:
+            continue
+        _, win_start, win_end, strand = req
+        left_len = (s_lo - win_start) if strand == "plus" else (win_end - s_hi)
+        target_len = s_hi - s_lo + 1
+        results[idx] = (
+            full_seq[:left_len],
+            full_seq[left_len:left_len + target_len],
+            full_seq[left_len + target_len:],
+        )
+
+    return results
+
+
 def extend_blast_output_with_parameters(
     blast_df: pd.DataFrame,
     fasta_file: str,
-    model_path: Optional[str] = None
+    model_path: Optional[str] = None,
+    blast_db: Optional[str] = None,
+    formamide: float = 0.0,
+    flank_size: int = 15,
 ) -> pd.DataFrame:
     """
     Extend BLAST output DataFrame with calculated parameters needed for AI model.
-    
-    BLAST format expected: qseqid, sseqid, evalue, sstart, send, ppos, mismatch
-    
+
+    BLAST formats supported:
+    - 7 columns: qseqid, sseqid, evalue, sstart, send, ppos, mismatch
+    - 10 columns: ..., bitscore, qseq, sseq
+
     Args:
         blast_df (pd.DataFrame): BLAST output DataFrame
         fasta_file (str): Path to FASTA file containing probe sequences
         model_path (Optional[str]): Path to saved AI model (if None, only calculates parameters)
-        
+        blast_db (Optional[str]): Path to target BLAST DB for extracting +/-flank_size genomic flanks
+        formamide (float): Formamide concentration (%) in hybridization buffer (default: 0.0)
+        flank_size (int): Genomic flanking length (nt) on each side of hit (default: 15)
+
     Returns:
         pd.DataFrame: Extended DataFrame with all calculated parameters
     """
     # Load sequences from FASTA
     sequences = load_sequences_from_fasta(fasta_file)
-    
-    # Rename columns if needed (BLAST output format: qseqid sseqid evalue sstart send ppos mismatch)
-    if len(blast_df.columns) >= 7:
-        blast_df.columns = ['qseqid', 'sseqid', 'evalue', 'sstart', 'send', 'ppos', 'mismatch'] + list(blast_df.columns[7:])
-    
+
+    # Rename positional BLAST columns while keeping backwards compatibility with 7-col inputs
+    expected_blast_cols = [
+        'qseqid', 'sseqid', 'evalue', 'sstart', 'send',
+        'ppos', 'mismatch', 'bitscore', 'blast_qseq', 'blast_sseq',
+    ]
+    if 'qseqid' not in blast_df.columns and len(blast_df.columns) >= 7:
+        n_named = min(len(blast_df.columns), len(expected_blast_cols))
+        blast_df.columns = expected_blast_cols[:n_named] + list(blast_df.columns[n_named:])
+
     # Create mismatches column to match training data format (from mismatch column)
     if 'mismatch' in blast_df.columns and 'mismatches' not in blast_df.columns:
         blast_df['mismatches'] = blast_df['mismatch']
-    
-    # Initialize new columns
+
+    # Initialize new columns (preserve BLAST bitscore when present in 10-col output)
     blast_df['sseq'] = None
     blast_df['qseq'] = None
     blast_df['left_flank'] = ''
     blast_df['right_flank'] = ''
-    blast_df['Formamide'] = 0.0
+    blast_df['Formamide'] = float(formamide)
     blast_df['GCcontent'] = 0.0
     blast_df['Lengthnt'] = 0
     blast_df['Modifiedversions'] = ''
-    blast_df['length'] = blast_df['send'] - blast_df['sstart'] + 1
-    blast_df['bitscore'] = 0.0  # Will be calculated if needed
+    blast_df['length'] = (
+        pd.to_numeric(blast_df['send'], errors='coerce')
+        - pd.to_numeric(blast_df['sstart'], errors='coerce')
+    ).abs() + 1
+    if 'bitscore' not in blast_df.columns:
+        blast_df['bitscore'] = 0.0
     blast_df['identity'] = 0.0
     blast_df['qseq_aln'] = None
     blast_df['sseq_aln'] = None
@@ -465,7 +629,7 @@ def extend_blast_output_with_parameters(
     blast_df['dimer_DNA_flank'] = 0.0
     blast_df['dimer_probe'] = 0.0
     blast_df['dimer_probe_DNA'] = 0.0
-    
+
     # Import RNA structure functions
     try:
         from PROBESt.rna_structure import calculate_hairpin_prob, calculate_dimer_G
@@ -473,11 +637,32 @@ def extend_blast_output_with_parameters(
         print("Warning: Could not import RNA structure functions. Some parameters will be set to 0.")
         calculate_hairpin_prob = lambda x: 0.0
         calculate_dimer_G = lambda x, y=None, type1="DNA", type2=None: 0.0
-    
+
+    # Match R pwalign::pairwiseAlignment(..., type="overlap") default Phred-22 scoring
+    try:
+        from Bio.Align import PairwiseAligner
+        aligner = PairwiseAligner()
+        aligner.mode = "global"
+        aligner.match_score = 1.981756
+        aligner.mismatch_score = -5.899286
+        aligner.open_gap_score = -14.0
+        aligner.extend_gap_score = -4.0
+        aligner.end_gap_score = 0.0
+    except ImportError:
+        aligner = None
+
+    # Batch-extract target sites with genomic flanks from the target BLAST DB
+    flanked_targets = _extract_flanked_targets_from_blast_db(
+        blast_df, blast_db, flank_size=flank_size
+    )
+
+    # Cache per-probe thermodynamics so multi-hit probes are folded once
+    probe_thermo_cache: Dict[str, Tuple[float, float, float]] = {}
+
     # Process each row
     for idx, row in blast_df.iterrows():
         probe_name = str(row['qseqid'])
-        
+
         # Get sequence from FASTA
         seq = sequences.get(probe_name)
         if seq is None:
@@ -489,13 +674,31 @@ def extend_blast_output_with_parameters(
                 # Try with LEFT/RIGHT removal
                 probe_name_clean = re.sub(r'(_LEFT|_RIGHT)$', '', probe_name)
                 seq = sequences.get(probe_name_clean)
-        
+
         if seq:
+            seq_clean = _sanitize_iupac(seq)
+
+            # Resolve target sequence: flanked DB hit -> BLAST sseq -> probe seq fallback
+            flanked = flanked_targets.get(idx)
+            if flanked is not None:
+                left_flank, target_seq, right_flank = flanked
+                qseq = f"{left_flank}{target_seq}{right_flank}"
+            else:
+                left_flank, right_flank = '', ''
+                raw_blast_sseq = row.get('blast_sseq')
+                if pd.notna(raw_blast_sseq) and str(raw_blast_sseq).strip():
+                    qseq = str(raw_blast_sseq).upper().replace('-', '')
+                else:
+                    qseq = seq
+            qseq_clean = _sanitize_iupac(qseq)
+
             blast_df.at[idx, 'sseq'] = seq
-            blast_df.at[idx, 'qseq'] = seq  # For now, use same sequence
+            blast_df.at[idx, 'qseq'] = qseq
+            blast_df.at[idx, 'left_flank'] = left_flank
+            blast_df.at[idx, 'right_flank'] = right_flank
             blast_df.at[idx, 'GCcontent'] = calculate_gc_content(seq)
             blast_df.at[idx, 'Lengthnt'] = len(seq)
-            
+
             # Calculate identity from mismatch and length
             mismatch_val = row.get('mismatch', row.get('mismatches', 0))
             if pd.notna(mismatch_val) and pd.notna(row['length']):
@@ -504,55 +707,69 @@ def extend_blast_output_with_parameters(
                 if length > 0:
                     identity = ((length - mismatches) / length) * 100
                     blast_df.at[idx, 'identity'] = identity
-            
-            # Calculate hairpin probability
+
+            # Calculate (and cache) per-probe hairpin probability, DNA self-duplex, and RNA homodimer
+            if seq_clean not in probe_thermo_cache:
+                try:
+                    hp = calculate_hairpin_prob(seq_clean)
+                except Exception:
+                    hp = 0.0
+                try:
+                    dd = calculate_dimer_G(seq_clean, type1="DNA", type2="DNA")
+                except Exception:
+                    dd = 0.0
+                # Pass string2=seq_clean so RNAcofold computes probe-probe homodimer (not rev-comp duplex)
+                try:
+                    dp = calculate_dimer_G(seq_clean, seq_clean, type1="RNA", type2="RNA")
+                except Exception:
+                    dp = 0.0
+                probe_thermo_cache[seq_clean] = (hp, dd, dp)
+
+            hp, dd, dp = probe_thermo_cache[seq_clean]
+            blast_df.at[idx, 'hairpin_prob'] = hp
+            blast_df.at[idx, 'dimer_DNA'] = dd
+            blast_df.at[idx, 'dimer_probe'] = dp
+
+            # Match probeBase_analyse.R: self-duplex of probe embedded in genomic flanks
             try:
-                blast_df.at[idx, 'hairpin_prob'] = calculate_hairpin_prob(seq)
-            except:
-                blast_df.at[idx, 'hairpin_prob'] = 0.0
-            
-            # Calculate dimer energies
+                flanked_probe = f"{left_flank}{seq_clean}{right_flank}" if (left_flank or right_flank) else qseq_clean
+                blast_df.at[idx, 'dimer_DNA_flank'] = calculate_dimer_G(flanked_probe, type1="DNA", type2="DNA")
+            except Exception:
+                blast_df.at[idx, 'dimer_DNA_flank'] = dd
+
+            # Probe-target heteroduplex energy using the actual target (+ flanks) sequence
             try:
-                blast_df.at[idx, 'dimer_DNA'] = calculate_dimer_G(seq, type1="DNA", type2="DNA")
-            except:
-                blast_df.at[idx, 'dimer_DNA'] = 0.0
-            
-            try:
-                # For dimer_DNA_flank, we'd need flanking sequences, but we don't have them
-                # So we'll use the same as dimer_DNA for now
-                blast_df.at[idx, 'dimer_DNA_flank'] = blast_df.at[idx, 'dimer_DNA']
-            except:
-                blast_df.at[idx, 'dimer_DNA_flank'] = 0.0
-            
-            try:
-                blast_df.at[idx, 'dimer_probe'] = calculate_dimer_G(seq, type1="RNA", type2="RNA")
-            except:
-                blast_df.at[idx, 'dimer_probe'] = 0.0
-            
-            try:
-                blast_df.at[idx, 'dimer_probe_DNA'] = calculate_dimer_G(seq, seq, type1="RNA", type2="DNA")
-            except:
+                blast_df.at[idx, 'dimer_probe_DNA'] = calculate_dimer_G(seq_clean, qseq_clean, type1="RNA", type2="DNA")
+            except Exception:
                 blast_df.at[idx, 'dimer_probe_DNA'] = 0.0
-            
-            # Set alignment sequences (same as original for now)
-            blast_df.at[idx, 'qseq_aln'] = seq
+
+            # Set alignment sequences
+            blast_df.at[idx, 'qseq_aln'] = qseq
             blast_df.at[idx, 'sseq_aln'] = seq
-            
-            # Calculate score (simplified - could be improved)
-            blast_df.at[idx, 'score'] = float(row['evalue']) if pd.notna(row['evalue']) else 0.0
+
+            # Compute overlap alignment score matching training feature generation
+            try:
+                if aligner is not None and seq_clean and qseq_clean:
+                    blast_df.at[idx, 'score'] = float(
+                        aligner.score(seq_clean.replace('U', 'T'), qseq_clean.replace('U', 'T'))
+                    )
+                else:
+                    blast_df.at[idx, 'score'] = 0.0
+            except Exception:
+                blast_df.at[idx, 'score'] = 0.0
         else:
             # If sequence not found, set defaults
             blast_df.at[idx, 'sseq'] = ''
             blast_df.at[idx, 'qseq'] = ''
             blast_df.at[idx, 'GCcontent'] = 0.0
             blast_df.at[idx, 'Lengthnt'] = 0
-    
+
     # Ensure numeric columns are numeric
-    numeric_cols = ['evalue', 'mismatch', 'mismatches', 'length', 'identity', 'GCcontent', 'Lengthnt', 
-                    'score', 'hairpin_prob', 'dimer_DNA', 'dimer_DNA_flank', 
+    numeric_cols = ['evalue', 'mismatch', 'mismatches', 'length', 'bitscore', 'identity', 'GCcontent', 'Lengthnt',
+                    'score', 'hairpin_prob', 'dimer_DNA', 'dimer_DNA_flank',
                     'dimer_probe', 'dimer_probe_DNA', 'Formamide']
     for col in numeric_cols:
         if col in blast_df.columns:
             blast_df[col] = pd.to_numeric(blast_df[col], errors='coerce').fillna(0.0)
-    
+
     return blast_df

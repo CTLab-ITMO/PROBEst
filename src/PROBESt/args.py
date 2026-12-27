@@ -332,6 +332,12 @@ def arguments_parse():
                         type=_str2bool,
                         help="Whether to apply AI-based filtration to probes. Default is True. Set to False to disable AI filtration.")
 
+    parser.add_argument("--formamide",
+                        required=False,
+                        default=0.0,
+                        type=float,
+                        help="Formamide concentration percentage [0-100] in hybridization buffer for AI filtration. Default is 0.0.")
+
     args = parser.parse_args()
     
     # Correct args

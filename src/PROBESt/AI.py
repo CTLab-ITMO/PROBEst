@@ -495,7 +495,9 @@ def apply_ai_filtration(
     model_path: str,
     input_size: int,
     model_architecture: str = "GAILDiscriminator",
-    fasta_file: Optional[str] = None
+    fasta_file: Optional[str] = None,
+    blast_db: Optional[str] = None,
+    formamide: float = 0.0,
 ) -> pd.DataFrame:
     """
     Apply AI model to BLAST results and calculate sum scores per probe.
@@ -506,6 +508,8 @@ def apply_ai_filtration(
         input_size (int): Input size for the model
         model_architecture (str): Model architecture name
         fasta_file (Optional[str]): Path to FASTA file (if blast_df needs extension)
+        blast_db (Optional[str]): Path to target BLAST DB for flanking sequence extraction
+        formamide (float): Formamide concentration (%) in hybridization buffer
         
     Returns:
         pd.DataFrame: DataFrame with AI scores added, including sum_score per probe
@@ -514,7 +518,9 @@ def apply_ai_filtration(
     
     # Extend BLAST output if needed
     if fasta_file and 'sseq' not in blast_df.columns:
-        blast_df = extend_blast_output_with_parameters(blast_df, fasta_file)
+        blast_df = extend_blast_output_with_parameters(
+            blast_df, fasta_file, blast_db=blast_db, formamide=formamide
+        )
     
     # Load model
     model = load_torch_classifier(model_path, input_size, model_architecture)
@@ -567,7 +573,9 @@ def apply_ai_filtration_to_blast_file(
     fasta_file: str,
     input_size: int = 14,
     model_architecture: Optional[str] = None,
-    threshold_method: str = "median"
+    threshold_method: str = "median",
+    blast_db: Optional[str] = None,
+    formamide: float = 0.0,
 ) -> bool:
     """
     Apply AI filtration to BLAST output file and filter probes based on sum scores.
@@ -618,6 +626,12 @@ def apply_ai_filtration_to_blast_file(
         if blast_df.empty:
             print("Warning: BLAST output is empty, skipping AI filtration")
             return False
+
+        # Pre-extend with blast_db flanks and formamide before scoring so apply_ai_filtration reuses them
+        from PROBESt.misc import extend_blast_output_with_parameters
+        blast_df = extend_blast_output_with_parameters(
+            blast_df, fasta_file, blast_db=blast_db, formamide=formamide
+        )
         
         # Apply AI filtration
         blast_df_with_scores = apply_ai_filtration(

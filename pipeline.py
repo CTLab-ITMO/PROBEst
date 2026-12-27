@@ -238,7 +238,9 @@ def main():
                 fasta_file=prev_merged_fa,
                 input_size=input_size,
                 model_architecture=None,  # Auto-detect from saved model
-                threshold_method="median"
+                threshold_method="median",
+                blast_db=args.true_base,
+                formamide=getattr(args, 'formamide', 0.0),
             )
 
         # 3. multimapping detection and filtering ----

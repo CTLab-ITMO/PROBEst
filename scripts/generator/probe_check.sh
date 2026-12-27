@@ -57,8 +57,9 @@ max_seq="${max_seq:-10000}"
 
 # Functions
 filter() {
-    # Filter mappings based on mismatches and identity
-    awk '$7 <= "'$max_mismatch'" && $6 >= "'$min_ident'"' $1
+    # Filter mappings based on mismatches and identity; keep first 7 core columns
+    # so downstream join + sort -k8 works with both 7-col and 10-col BLAST outputs
+    awk '$7 <= "'$max_mismatch'" && $6 >= "'$min_ident'" {print $1"\t"$2"\t"$3"\t"$4"\t"$5"\t"$6"\t"$7}' $1
 }
 
 sort_unique() {

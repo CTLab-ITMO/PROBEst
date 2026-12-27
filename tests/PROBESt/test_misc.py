@@ -170,3 +170,79 @@ def test_split_fasta_inputs_into_true_base_dir(tmp_path):
     assert n == 2
     got = sorted(out.glob("*.fna"))
     assert len(got) == 2
+
+
+def test_extend_blast_output_10_col_features_and_dimer_calls(tmp_path, monkeypatch):
+    """Verify bitscore, Formamide, overlap score, minus-strand length, and dimer args."""
+    import PROBESt.rna_structure as rna_mod
+
+    probe_seq = "ACGTACGTACGT"
+    target_seq = "ACGTACGTACGT"
+    fasta_file = tmp_path / "probes.fa"
+    fasta_file.write_text(f">p1\n{probe_seq}\n")
+
+    # Record calculate_dimer_G calls to verify homodimer vs heteroduplex arguments
+    dimer_calls = []
+
+    def fake_dimer(s1, s2=None, type1="DNA", type2=None):
+        dimer_calls.append((s1, s2, type1, type2))
+        return -float(len(s1))
+
+    monkeypatch.setattr(rna_mod, "calculate_hairpin_prob", lambda seq: 0.25)
+    monkeypatch.setattr(rna_mod, "calculate_dimer_G", fake_dimer)
+
+    # 10-column BLAST output (minus-strand hit: sstart=20, send=9 -> length=12)
+    blast_df = pd.DataFrame({
+        0: ['p1'],
+        1: ['contig1'],
+        2: [1e-4],
+        3: [20],
+        4: [9],
+        5: [100.0],
+        6: [0],
+        7: [34.5],
+        8: [probe_seq],
+        9: [target_seq],
+    })
+
+    ext = extend_blast_output_with_parameters(blast_df, str(fasta_file), formamide=30.0)
+    assert ext.loc[0, 'bitscore'] == pytest.approx(34.5)
+    assert ext.loc[0, 'Formamide'] == pytest.approx(30.0)
+    assert ext.loc[0, 'length'] == 12
+    assert ext.loc[0, 'score'] > 10.0  # Real overlap alignment score, not evalue (1e-4)
+    # dimer_probe must pass (seq, seq, "RNA", "RNA") for probe homodimer
+    assert (probe_seq, probe_seq, "RNA", "RNA") in dimer_calls
+    # dimer_probe_DNA must pass (probe, target, "RNA", "DNA")
+    assert (probe_seq, target_seq, "RNA", "DNA") in dimer_calls
+
+
+def test_extract_flanked_targets_from_blast_db_plus_and_minus(monkeypatch):
+    """Verify blastdbcmd flank slicing for plus and minus strands without -parse_seqids."""
+    import shutil
+    import subprocess
+    from PROBESt.misc import _extract_flanked_targets_from_blast_db
+
+    # Contig length 16; non-parse_seqids DB uses gnl|BL_ORD_ID|0 with title 'contig1'
+    index_stdout = "gnl|BL_ORD_ID|0\t16\tcontig1 description\n"
+    # Plus hit (5..8, flank=2 -> 3..10): left='AA', target='CCCC', right='GG'
+    # Minus hit (10..7, flank=2 -> 5..12, already rev-comped by blastdbcmd): left='TT', target='GGGG', right='CC'
+    batch_stdout = "AACCCCGG\nTTGGGGCC\n"
+
+    def fake_run(cmd, capture_output=True, text=True, check=False):
+        class Proc:
+            returncode = 0
+            stdout = index_stdout if "-entry" in cmd else batch_stdout
+            stderr = ""
+        return Proc()
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/blastdbcmd")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    df = pd.DataFrame({
+        'sseqid': ['contig1', 'contig1'],
+        'sstart': [5, 10],
+        'send': [8, 7],
+    })
+    flanks = _extract_flanked_targets_from_blast_db(df, "mock_db", flank_size=2)
+    assert flanks[0] == ("AA", "CCCC", "GG")
+    assert flanks[1] == ("TT", "GGGG", "CC")

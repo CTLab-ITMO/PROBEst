@@ -33,8 +33,9 @@ def uniline_fasta(args, out):
     subprocess.run(uniline, shell=True)
 
 def blastn_function(args: list):
+    # Append bitscore, qseq, and sseq after the 7 core columns for runtime ML feature extraction
     blastn_comand = args.blastn + " -num_threads " + \
-        args.threads + " -outfmt '6 qseqid sseqid evalue sstart send ppos mismatch' " + \
+        args.threads + " -outfmt '6 qseqid sseqid evalue sstart send ppos mismatch bitscore qseq sseq' " + \
         " -word_size " + args.word_size + \
         " -reward " + args.reward + \
         " -penalty " + args.penalty + \
