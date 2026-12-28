@@ -454,7 +454,7 @@ def extend_blast_output_with_parameters(
     blast_df['GCcontent'] = 0.0
     blast_df['Lengthnt'] = 0
     blast_df['Modifiedversions'] = ''
-    blast_df['length'] = blast_df['send'] - blast_df['sstart'] + 1
+    blast_df['length'] = (blast_df['send'] - blast_df['sstart']).abs() + 1
     blast_df['bitscore'] = 0.0  # Will be calculated if needed
     blast_df['identity'] = 0.0
     blast_df['qseq_aln'] = None

@@ -9,12 +9,12 @@ The AI module scores BLASTn positive hits to drop likely off-target probes befor
 - Flow:
   1) Read and extend BLAST hits with numeric features
   2) Load TorchClassifier (architecture auto-detected if not passed)
-  3) Predict per-hit `ai_score` and per-probe `sum_score`
-  4) Keep probes with `sum_score <= threshold` (median by default)
+  3) Predict per-hit `ai_score` and per-probe `mean_score`
+  4) Keep probes with `mean_score >= threshold` (median across distinct probes by default)
   5) Rewrite `positive_hits.tsv` for downstream probe_check
 - CLI flags:
-  - `--AI / --no-AI` toggle
-  - `--ai_threshold_method {median,mean}` (if exposed via args; default median)
+  - `--AI True / --AI False` toggle
+  - The CLI uses the median. The Python API also supports the mean.
 
 ### Feature set
 Numeric columns expected (missing ones are zero-filled): `Formamide`, `GCcontent`, `Lengthnt`, `evalue`, `mismatches`, `length`, `bitscore`, `identity`, `score`, `hairpin_prob`, `dimer_DNA`, `dimer_DNA_flank`, `dimer_probe`, `dimer_probe_DNA`.
@@ -53,3 +53,11 @@ python scripts/generator/ML_filtration.py
 - Skips AI stage if `positive_hits.tsv` or model is missing/empty.
 - Thresholding is median-based by default; mean is supported.
 - Uses class weighting (`weight_pos`) to handle imbalance; baked into saved checkpoint.
+
+
+The registry now returns logits. TorchClassifier applies the sigmoid once at inference.
+Existing weights still load, but the score distribution changes. The supplied checkpoint
+has not been retrained or recalibrated. Runtime features still use approximations for
+missing alignment and flanking data. Treat scores as ranking signals, not calibrated
+hybridization probabilities. Load only trusted checkpoints because they contain pickled
+scikit-learn objects.

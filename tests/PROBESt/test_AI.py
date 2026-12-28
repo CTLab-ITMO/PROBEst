@@ -208,5 +208,15 @@ def test_ai_filtration_keeps_higher_mean_score_probes(tmp_path, monkeypatch):
         threshold_method="median",
     )
     assert ok is True
-    filtered = pd.read_table(positive_hits, sep=' ', header=None)
+    filtered = pd.read_table(positive_hits, sep='\t', header=None)
     assert list(filtered.iloc[:, 0]) == ['probe_good', 'probe_good', 'probe_good']
+
+
+def test_torch_classifier_trains_on_less_than_one_batch(sample_data):
+    from PROBESt.AI import TorchClassifier
+    from PROBESt.models_registry import ShallowNet
+
+    X, y = sample_data
+    clf = TorchClassifier(ShallowNet(X.shape[1]))
+    clf.train(X.iloc[:4], y.iloc[:4], epochs=1, batch_size=32, track_curves=True)
+    assert len(clf.train_losses) == 1

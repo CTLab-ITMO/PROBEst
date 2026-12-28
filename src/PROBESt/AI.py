@@ -96,7 +96,7 @@ class PerceptronModel(BaseAIModel):
         """Train the perceptron model."""
         X_scaled = self.preprocess_data(X)
         X_tensor = torch.FloatTensor(X_scaled)
-        y_tensor = torch.FloatTensor(y.values).reshape(-1, 1)
+        y_tensor = torch.tensor(y.to_numpy(), dtype=torch.float32).reshape(-1, 1)
         
         for epoch in range(epochs):
             self.optimizer.zero_grad()
@@ -170,11 +170,12 @@ class TorchClassifier(BaseAIModel):
     def train(self, X, y, epochs=100, batch_size=32, val_data=None, track_curves=False):
         X_scaled = self.preprocess_data(X)
         X_tensor = torch.FloatTensor(X_scaled)
-        y_tensor = torch.FloatTensor(y.values).reshape(-1, 1)
+        y_tensor = torch.tensor(y.to_numpy(), dtype=torch.float32).reshape(-1, 1)
         
         dataset = torch.utils.data.TensorDataset(X_tensor, y_tensor)
-        # Drop last batch if it's smaller than batch_size to avoid BatchNorm issues
-        loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=True, drop_last=True)
+        # A small training set must still produce a batch.
+        loader = torch.utils.data.DataLoader(dataset, batch_size=min(batch_size, len(dataset)),
+                                             shuffle=True, drop_last=True)
         
         # Prepare validation data if provided
         val_X_tensor = None
@@ -184,7 +185,7 @@ class TorchClassifier(BaseAIModel):
             val_y = val_data['type']
             val_X_scaled = self.scaler.transform(val_X)
             val_X_tensor = torch.FloatTensor(val_X_scaled)
-            val_y_tensor = torch.FloatTensor(val_y.values).reshape(-1, 1)
+            val_y_tensor = torch.tensor(val_y.to_numpy(), dtype=torch.float32).reshape(-1, 1)
         
         # Reset tracking if tracking curves
         if track_curves:
@@ -269,7 +270,7 @@ class DeepNeuralNetworkModel(BaseAIModel):
         """Train the deep neural network model."""
         X_scaled = self.preprocess_data(X)
         X_tensor = torch.FloatTensor(X_scaled)
-        y_tensor = torch.FloatTensor(y.values).reshape(-1, 1)
+        y_tensor = torch.tensor(y.to_numpy(), dtype=torch.float32).reshape(-1, 1)
         
         # Create data loader for batch training
         dataset = torch.utils.data.TensorDataset(X_tensor, y_tensor)
@@ -277,7 +278,7 @@ class DeepNeuralNetworkModel(BaseAIModel):
             dataset,
             batch_size=batch_size,
             shuffle=True,
-            drop_last=True  # Drop last incomplete batch to avoid BatchNorm issues
+            drop_last=False  # DeepNeuralNetwork uses LayerNorm, including for singletons.
         )
         
         best_loss = float('inf')
@@ -502,7 +503,7 @@ def apply_ai_filtration(
     fasta_file: Optional[str] = None
 ) -> pd.DataFrame:
     """
-    Apply AI model to BLAST results and calculate sum scores per probe.
+    Apply AI model to BLAST results and calculate mean scores per probe.
     
     Args:
         blast_df (pd.DataFrame): BLAST output DataFrame (should be extended with parameters)
@@ -512,7 +513,7 @@ def apply_ai_filtration(
         fasta_file (Optional[str]): Path to FASTA file (if blast_df needs extension)
         
     Returns:
-        pd.DataFrame: DataFrame with AI scores added, including sum_score per probe
+        pd.DataFrame: DataFrame with AI scores added, including mean_score per probe
     """
     from PROBESt.misc import extend_blast_output_with_parameters
     
@@ -532,7 +533,7 @@ def apply_ai_filtration(
     ]
     
     # Create feature DataFrame with only numeric columns
-    X = pd.DataFrame()
+    X = pd.DataFrame(index=blast_df.index)
     
     # Add numeric features
     for col in numeric_feature_columns:
@@ -570,13 +571,13 @@ def apply_ai_filtration_to_blast_file(
     threshold_method: str = "median"
 ) -> bool:
     """
-    Apply AI filtration to BLAST output file and filter probes based on sum scores.
+    Apply AI filtration to BLAST output file and filter probes based on mean scores.
     
     This function:
     1. Reads BLAST output from positive_hits_path
     2. Extends it with calculated parameters
     3. Applies AI model to get scores
-    4. Filters probes with lower sum scores (better probes)
+    4. Keeps probes at or above the per-probe threshold
     5. Writes filtered results back to positive_hits_path
     
     Args:
@@ -608,13 +609,9 @@ def apply_ai_filtration_to_blast_file(
         
         print("Applying AI filtration...")
         
-        # Read BLAST output
-        # Try tab separator first, then space
-        try:
-            blast_df = pd.read_table(positive_hits_path, sep='\t', header=None)
-        except:
-            blast_df = pd.read_table(positive_hits_path, sep=' ', header=None)
-        
+        blast_df = pd.read_table(positive_hits_path, sep=r"\s+", header=None,
+                                 dtype={0: str, 1: str}, keep_default_na=False)
+
         if blast_df.empty:
             print("Warning: BLAST output is empty, skipping AI filtration")
             return False
@@ -651,23 +648,13 @@ def apply_ai_filtration_to_blast_file(
             blast_df_with_scores['qseqid'].isin(good_probes)
         ]
         
-        # Keep only original BLAST columns for probe_check (first 7 columns)
-        # Select columns: qseqid, sseqid, evalue, sstart, send, ppos, mismatch
-        # Get original number of columns from the input
-        original_num_cols = len(blast_df.columns)
-        if len(blast_df_filtered.columns) >= 7:
-            blast_df_output = blast_df_filtered.iloc[:, :7].copy()
-        else:
-            blast_df_output = blast_df_filtered.iloc[:, :min(original_num_cols, len(blast_df_filtered.columns))].copy()
-        
-        # Write filtered BLAST output (space-separated to match original format)
-        blast_df_output.to_csv(
-            positive_hits_path, 
-            sep=' ', 
-            header=False, 
-            index=False
-        )
-        
+        # Replace only after the write succeeds so fallback can use the original hits.
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(positive_hits_path))) as tmp:
+            filtered = os.path.join(tmp, "positive_hits.tsv")
+            blast_df_filtered.iloc[:, :7].to_csv(filtered, sep="\t", header=False, index=False)
+            os.replace(filtered, positive_hits_path)
+
         total_probes = len(blast_df_with_scores['qseqid'].unique())
         kept_probes = len(good_probes)
         print(f"AI filtration: Kept {kept_probes} probes out of {total_probes} total")
