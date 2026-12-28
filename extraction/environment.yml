@@ -151,7 +151,7 @@ dependencies:
       - blinker==1.9.0
       - borb==2.1.25
       - cachetools==6.2.0
-      - certifi==2025.4.26
+      - certifi==2026.11.20
       - cffi==1.17.1
       - cfgv==3.4.0
       - charset-normalizer==3.4.2
@@ -193,7 +193,6 @@ dependencies:
       - markdown-it-py==3.0.0
       - markdown2==2.5.4
       - markdownify==1.2.0
-      - marker-pdf==1.10.1
       - markupsafe==3.0.2
       - mdurl==0.1.2
       - mpmath==1.3.0
@@ -220,12 +219,12 @@ dependencies:
       - opencv-python-headless==4.11.0.86
       - openpyxl==3.1.5
       - outlines==1.2.5
-      - outlines-core==0.2.21
+      - outlines-core==0.2.11
       - pandas==2.3.3
       - pdfminer-six==20250327
       - pdfplumber==0.11.6
       - pdftext==0.6.3
-      - pillow==10.4.0
+      - pillow==13.0.0
       - ply==3.11
       - poetry-dynamic-versioning==1.9.1
       - pre-commit==4.3.0
@@ -245,7 +244,7 @@ dependencies:
       - pyphen==0.17.2
       - pytesseract==0.3.13
       - python-barcode==0.15.1
-      - python-dateutil==2.6.1
+      - python-dateutil==2.9.0.post0
       - python-dotenv==1.1.1
       - python-pptx==1.0.2
       - pyyaml==6.0.2
@@ -259,9 +258,6 @@ dependencies:
       - scikit-learn==1.7.2
       - scipy==1.16.2
       - smmap==5.0.2
-      - streamlit==1.50.0
-      - streamlit-ace==0.1.1
-      - surya-ocr==0.17.0
       - sympy==1.14.0
       - tenacity==9.1.2
       - threadpoolctl==3.6.0
@@ -277,7 +273,6 @@ dependencies:
       - typing-inspection==0.4.1
       - tzdata==2025.2
       - urllib3==2.2.3
-      - vastai==0.3.1
       - virtualenv==20.34.0
       - watchdog==6.0.0
       - weasyprint==63.1
@@ -285,4 +280,3 @@ dependencies:
       - xdg==6.0.0
       - xlsxwriter==3.2.9
       - zopfli==0.2.3.post1
-prefix: /home/tux/miniforge3/envs/extraction

@@ -1,5 +1,5 @@
 accelerate==1.6.0
-certifi==2025.4.26
+certifi==2026.11.20
 cffi==1.17.1
 charset-normalizer==3.4.2
 cryptography==44.0.3
@@ -34,7 +34,7 @@ nvidia-nvtx-cu12==12.6.77
 packaging==25.0
 pdfminer.six==20250327
 pdfplumber==0.11.6
-pillow==11.2.1
+pillow==13.0.0
 psutil==7.0.0
 pycparser==2.22
 Pygments==2.19.1
@@ -55,3 +55,7 @@ typing_extensions==4.13.2
 urllib3==2.4.0
 json5
 json-repair
+ollama==0.6.0
+outlines==1.2.5
+jsonschema==4.25.1
+loguru==0.7.3
