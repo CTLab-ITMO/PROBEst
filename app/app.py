@@ -51,44 +51,15 @@ os.makedirs(app.config['RESULTS_FOLDER'], exist_ok=True)
 
 def parse_fasta_output(fasta_path):
     """Parse the output.fa file and extract probe information."""
+    from Bio import SeqIO
+
     probes = []
-    try:
-        with open(fasta_path, 'r') as f:
-            current_name = None
-            current_seq = None
-            for line in f:
-                line = line.strip()
-                if line.startswith('>'):
-                    if current_name and current_seq:
-                        # Extract hit count from header (format: >H{hit_count}_{name})
-                        match = re.match(r'>H(\d+)_(.+)', current_name)
-                        if match:
-                            hit_count = int(match.group(1))
-                            probe_name = match.group(2)
-                            probes.append({
-                                'name': probe_name,
-                                'sequence': current_seq,
-                                'hits': hit_count
-                            })
-                    current_name = line[1:]  # Remove '>'
-                    current_seq = ''
-                else:
-                    if current_seq is not None:
-                        current_seq += line
-            # Handle last probe
-            if current_name and current_seq:
-                match = re.match(r'>H(\d+)_(.+)', current_name)
-                if match:
-                    hit_count = int(match.group(1))
-                    probe_name = match.group(2)
-                    probes.append({
-                        'name': probe_name,
-                        'sequence': current_seq,
-                        'hits': hit_count
-                    })
-    except Exception as e:
-        print(f"Error parsing FASTA: {e}")
+    for record in SeqIO.parse(fasta_path, "fasta"):
+        match = re.fullmatch(r"H(\d+)_(.+)", record.id)
+        if match:
+            probes.append({"name": match[2], "sequence": str(record.seq), "hits": int(match[1])})
     return probes
+
 
 def get_top_probes(probes, n=5):
     """Get top N probes sorted by hit count."""
@@ -99,17 +70,22 @@ def extract_archive(archive_path, extract_dir):
     """Extract .zip or .tar.gz archive to directory."""
     os.makedirs(extract_dir, exist_ok=True)
     
-    if archive_path.endswith('.zip'):
-        with zipfile.ZipFile(archive_path, 'r') as zip_ref:
-            zip_ref.extractall(extract_dir)
-    elif archive_path.endswith('.tar.gz') or archive_path.endswith('.tgz'):
-        with tarfile.open(archive_path, 'r:gz') as tar_ref:
-            tar_ref.extractall(extract_dir)
-    elif archive_path.endswith('.tar'):
-        with tarfile.open(archive_path, 'r') as tar_ref:
-            tar_ref.extractall(extract_dir)
+    if zipfile.is_zipfile(archive_path):
+        with zipfile.ZipFile(archive_path) as archive:
+            if sum(item.file_size for item in archive.infolist()) > app.config["MAX_CONTENT_LENGTH"]:
+                raise ValueError("Unpacked archive exceeds the upload limit")
+            archive.extractall(extract_dir)
     else:
-        raise ValueError(f"Unsupported archive format: {archive_path}")
+        with tarfile.open(archive_path, "r:*") as archive:
+            total = 0
+            for member in archive:
+                if not (member.isfile() or member.isdir()):
+                    raise ValueError("Only files and directories are supported")
+                total += member.size
+                if total > app.config["MAX_CONTENT_LENGTH"]:
+                    raise ValueError("Unpacked archive exceeds the upload limit")
+                archive.extract(member, extract_dir, filter="data")
+
 
 def find_fasta_files(directory):
     """Find all FASTA files in a directory recursively."""
@@ -164,7 +140,7 @@ def run_pipeline(args_dict, session_id):
         os.makedirs(temp_dir, exist_ok=True)
         
         # Build command
-        cmd = ['python', os.path.join(os.path.dirname(__file__), '..', 'pipeline.py')]
+        cmd = [sys.executable, os.path.join(os.path.dirname(__file__), '..', 'pipeline.py')]
         
         # Add required arguments
         cmd.extend(['-i', args_dict['input']])
@@ -276,6 +252,7 @@ def index():
 def process():
     try:
         session_id = str(uuid.uuid4())
+        session.clear()
         session['session_id'] = session_id
         
         # Handle file uploads
@@ -286,16 +263,13 @@ def process():
         if not os.path.exists(prep_db_script):
             return jsonify({'error': 'prep_db.sh script not found'}), 500
         
-        # Make script executable
-        os.chmod(prep_db_script, 0o755)
-        
         # Required file uploads - Input FASTA (can be in archive)
         if 'input_file' not in request.files or not request.files['input_file'].filename:
             return jsonify({'error': 'Input FASTA file is required'}), 400
         
         input_file = request.files['input_file']
         input_filename = secure_filename(input_file.filename)
-        input_archive_path = os.path.join(app.config['UPLOAD_FOLDER'], session_id + '_input_archive')
+        input_archive_path = os.path.join(app.config['UPLOAD_FOLDER'], session_id + '_input_' + input_filename)
         input_file.save(input_archive_path)
         
         # Extract input if it's an archive
@@ -423,7 +397,6 @@ def process():
             return jsonify({'error': result['error']}), 500
         
         # Store results in session
-        session['top_probes'] = result['top_probes']
         session['output_dir'] = result['output_dir']
         
         return jsonify({
@@ -432,6 +405,8 @@ def process():
             'total_probes': len(result['probes'])
         })
         
+    except (ValueError, tarfile.TarError, zipfile.BadZipFile) as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -462,5 +437,5 @@ def download():
         return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(host='0.0.0.0', port=5000)
 

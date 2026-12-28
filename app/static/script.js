@@ -150,7 +150,7 @@ document.addEventListener('DOMContentLoaded', function() {
         resultsContent.innerHTML = '';
         const errorDiv = document.createElement('div');
         errorDiv.className = 'error-message';
-        errorDiv.innerHTML = `<strong>Error:</strong> ${message}`;
+        errorDiv.textContent = 'Error: ' + message;
         resultsContent.appendChild(errorDiv);
         resultsSection.style.display = 'block';
         resultsSection.scrollIntoView({ behavior: 'smooth' });
