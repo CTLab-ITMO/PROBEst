@@ -34,7 +34,7 @@ The application will be available at `http://localhost:5000`
 
 ## Usage
 
-### Required Inputs
+### Inputs
 
 1. **Input FASTA File**: Input FASTA file for probe generation (.fna recommended)
    - Can be a single FASTA file (.fa, .fasta, .fna) or an archive (.zip, .tar.gz) containing FASTA files
@@ -44,7 +44,7 @@ The application will be available at `http://localhost:5000`
    - Archive should contain one or more FASTA files (.fa, .fasta, .fna, optionally gzipped)
    - The archive will be automatically preprocessed using `prep_db.sh` to create a BLAST database
    
-3. **False Base Archive(s)**: Archive(s) containing FASTA files for non-specific testing
+3. **Optional off-target archives** contain FASTA files for non-specific testing. Omitting them skips that check.
    - Must be .zip or .tar.gz archives
    - Can upload multiple archives
    - Each archive will be automatically preprocessed using `prep_db.sh` to create BLAST databases

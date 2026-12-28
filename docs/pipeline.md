@@ -149,7 +149,8 @@ For each iteration:
 2. **AI Filtration (default: on)**
    - Uses the trained model at `data/AIL.pt`
    - Filters positive BLAST hits to reduce false positives
-   - Controlled by `--AI/--no-AI` in arguments; auto-detects architecture
+   - Use `--AI True` or `--AI False`. The classifier detects the architecture from the checkpoint.
+   - The [AI filter](AI.md) keeps probes whose mean score meets or exceeds the median across distinct probes.
 
 3. **Probe Filtering**
    - Detects multimapping probes
