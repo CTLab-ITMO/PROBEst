@@ -153,4 +153,60 @@ def test_extend_blast_output_with_parameters(tmp_path):
     
     # Check GC content calculation
     assert abs(extended_df.loc[0, 'GCcontent'] - 50.0) < 0.1
-    assert extended_df.loc[1, 'GCcontent'] == 100.0 
+    assert extended_df.loc[1, 'GCcontent'] == 100.0
+
+
+def test_ai_filtration_keeps_higher_mean_score_probes(tmp_path, monkeypatch):
+    """Ensure AI filtration averages per probe and keeps higher P(valid) probes."""
+    import PROBESt.AI as ai_module
+    import PROBESt.misc as misc_module
+
+    # 3 hits for probe_good (high P=0.9) and 1 hit for probe_bad (low P=0.2)
+    positive_hits = tmp_path / "positive_hits.tsv"
+    positive_hits.write_text(
+        "probe_good\tcontig1\t1e-5\t1\t20\t100\t0\n"
+        "probe_good\tcontig2\t1e-5\t1\t20\t100\t0\n"
+        "probe_good\tcontig3\t1e-5\t1\t20\t100\t0\n"
+        "probe_bad\tcontig4\t1e-1\t1\t20\t80\t4\n"
+    )
+    fasta_file = tmp_path / "probes.fa"
+    fasta_file.write_text(">probe_good\nACGTACGTACGTACGTACGT\n>probe_bad\nTTTTAAAACCCCGGGGTTTT\n")
+    model_file = tmp_path / "dummy.pt"
+    model_file.write_bytes(b"")
+
+    def fake_extend(blast_df, fasta_file, **kwargs):
+        df = blast_df.copy()
+        df.columns = ['qseqid', 'sseqid', 'evalue', 'sstart', 'send', 'ppos', 'mismatch']
+        df['sseq'] = 'ACGTACGTACGTACGTACGT'
+        # Encode probe quality in identity so the dummy classifier can score each hit
+        df['identity'] = df['ppos']
+        return df
+
+    class DummyClassifier:
+        def predict_proba(self, X):
+            return np.where(X['identity'].to_numpy() >= 95, 0.9, 0.2).reshape(-1, 1)
+
+    monkeypatch.setattr(misc_module, "extend_blast_output_with_parameters", fake_extend)
+    monkeypatch.setattr(ai_module, "load_torch_classifier", lambda *args, **kwargs: DummyClassifier())
+
+    # Check mean_score directly (not sum_score, which would be 2.7 vs 0.2)
+    raw_df = pd.read_table(positive_hits, sep='\t', header=None)
+    scored_df = ai_module.apply_ai_filtration(
+        blast_df=raw_df, model_path=str(model_file), input_size=14, fasta_file=str(fasta_file)
+    )
+    assert 'mean_score' in scored_df.columns
+    assert 'sum_score' not in scored_df.columns
+    probe_means = scored_df.groupby('qseqid')['mean_score'].first()
+    assert np.isclose(probe_means['probe_good'], 0.9)
+    assert np.isclose(probe_means['probe_bad'], 0.2)
+
+    # Check file filtration retains all 3 hits of probe_good and drops probe_bad
+    ok = ai_module.apply_ai_filtration_to_blast_file(
+        positive_hits_path=str(positive_hits),
+        model_path=str(model_file),
+        fasta_file=str(fasta_file),
+        threshold_method="median",
+    )
+    assert ok is True
+    filtered = pd.read_table(positive_hits, sep=' ', header=None)
+    assert list(filtered.iloc[:, 0]) == ['probe_good', 'probe_good', 'probe_good']
