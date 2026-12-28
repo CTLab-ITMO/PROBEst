@@ -47,9 +47,7 @@
 
 import os
 import sys
-import subprocess
 import glob
-import numpy as np
 import pandas as pd
 import re
 import gzip
@@ -62,7 +60,7 @@ if src_dir not in sys.path:
 
 # 0 Imports: absolute import ----
 from PROBESt.evolution import mutate_position
-from PROBESt.bash_wrappers import uniline_fasta, blastn_function, probe_check_function
+from PROBESt.bash_wrappers import blastn_function, probe_check_function, run_blast, run_probe_check
 from PROBESt.misc import (
     write_stats,
     collect_fasta_files,
@@ -82,7 +80,7 @@ args = None
 
 
 def out_dir(iter: int):
-    return args.output_tmp + str(iter) + "/"
+    return os.path.join(args.output_tmp, str(iter), "")
 
 
 def merge_iter(iter: int):
@@ -120,7 +118,9 @@ def main():
             sys.exit(1)
         split_dir = os.path.join(args.output, ".true_base_from_input")
         os.makedirs(split_dir, exist_ok=True)
-        for old in glob.glob(os.path.join(split_dir, "*.fna")):
+        for old in glob.glob(os.path.join(glob.escape(split_dir), "*.fna")):
+            if not re.fullmatch(r"sample_\d{6,}\.fna", os.path.basename(old)):
+                raise ValueError(f"Unexpected FASTA in generated input directory: {old}")
             os.remove(old)
         try:
             _n_tb = split_fasta_inputs_into_true_base_dir(_input_paths_for_tb, split_dir)
@@ -203,30 +203,11 @@ def main():
                 break
 
         # 2. blastn ----
-        blastn_iter = blastn + " -query " + prev_merged_fa
-
-        # true base
-        blastn_db = blastn_iter + " -db " + args.true_base + \
-            " > " + out_dir(iter) + "positive_hits.tsv"
-        subprocess.run(blastn_db, shell=True)
-
-        print("Positive hits counted")
-
-        # false bases: first DB uses '>' so negative_hits.tsv is not appended to stale files
-        neg_path = out_dir(iter) + "negative_hits.tsv"
-        if args.false_base:
-            for i, db_neg in enumerate(args.false_base):
-                redir = " > " if i == 0 else " >> "
-                blastn_db = blastn_iter + " -db " + db_neg + redir + neg_path
-                subprocess.run(blastn_db, shell=True)
-            print("Negative hits counted")
-        else:
-            open(neg_path, "w").close()
-            print("No false bases (-fb): skipped off-target blastn; wrote empty negative_hits.tsv")
+        run_blast(args, blastn, prev_merged_fa, out_dir(iter))
 
         # 2.5. like domain supersecondary organization ----
         if getattr(args, 'AI', True):  # Default to True if not set
-            model_path = 'data/AIL.pt'
+            model_path = os.path.join(script_dir, "data", "AIL.pt")
             positive_hits_path = out_dir(iter) + "positive_hits.tsv"
             input_size = 14
         
@@ -242,13 +223,7 @@ def main():
             )
 
         # 3. multimapping detection and filtering ----
-        probe_check_iter = probe_check + \
-            " -o " + out_dir(iter) + "clear_hits.tsv" + \
-            " -r " + out_dir(iter) + "probe_check/" + \
-            " -t " + out_dir(iter) + "positive_hits.tsv " + \
-            out_dir(iter) + "negative_hits.tsv"
-
-        subprocess.run(probe_check_iter, shell=True)
+        run_probe_check(probe_check, out_dir(iter))
 
         # 4. probes matching ----
         clear_hits_path = out_dir(iter) + "clear_hits.tsv"
@@ -268,7 +243,7 @@ def main():
                     print(f"Stopping evolutionary algorithm. Using results from iteration {last_valid_iter}.")
                     break
         
-            probe_out = pd.read_table(clear_hits_path, sep=' ', header=None)
+            probe_out = pd.read_table(clear_hits_path, sep=r'\s+', header=None, dtype={0: str}, keep_default_na=False)
         except (pd.errors.EmptyDataError, FileNotFoundError) as e:
             if iter == 1:
                 raise InterruptedError(
@@ -282,9 +257,6 @@ def main():
                 break
 
         probe_vals = probe_out.iloc[:, 0].value_counts()
-
-        probe_list = list(set(probe_out.iloc[:, 0]))
-        probe_list_hash = [hash(_) for _ in probe_list]
 
         max_hits = probe_vals.iloc[0]
         mean_hits = round(sum(probe_vals)/len(probe_vals), 1)
@@ -318,7 +290,7 @@ def main():
                 elif args.algorithm == 'FISH':
                     line_clear = line[1:-1]
 
-                if np.isin(hash(line_clear), probe_list_hash):
+                if line_clear in probe_vals.index:
                     keep = True
                     line_name = line[1:-1]
                 else:
@@ -392,10 +364,8 @@ def main():
         # We broke out early, reload data from the last valid iteration
         print(f"\nReloading data from iteration {final_iter} (last valid iteration).")
         clear_hits_path = out_dir(final_iter) + "clear_hits.tsv"
-        probe_out = pd.read_table(clear_hits_path, sep=' ', header=None)
+        probe_out = pd.read_table(clear_hits_path, sep=r'\s+', header=None, dtype={0: str}, keep_default_na=False)
         probe_vals = probe_out.iloc[:, 0].value_counts()
-        probe_list = list(set(probe_out.iloc[:, 0]))
-        probe_list_hash = [hash(_) for _ in probe_list]
     
         # Reload sequences from the iteration before the last valid one
         # (the output.fa that was used to generate the last valid iteration's results)
@@ -408,7 +378,7 @@ def main():
                     line_clear = re.sub(r'(_LEFT|_RIGHT)$', '', line[1:-1])
                 elif args.algorithm == 'FISH':
                     line_clear = line[1:-1]
-                if np.isin(hash(line_clear), probe_list_hash):
+                if line_clear in probe_vals.index:
                     keep = True
                     line_name = line[1:-1]
                 else:
@@ -451,13 +421,8 @@ def main():
     def _count_hits(path: str):
         if not os.path.exists(path) or os.path.getsize(path) == 0:
             return dict()
-        try:
-            df = pd.read_csv(path, sep="\t", header=None)
-            if df.empty:
-                return dict()
-            return df.iloc[:, 0].value_counts().to_dict()
-        except Exception:
-            return dict()
+        df = pd.read_csv(path, sep=r"\s+", header=None, usecols=[0], dtype=str, keep_default_na=False)
+        return df.iloc[:, 0].value_counts().to_dict()
 
     if args.dedegeneration_iterations > 0:
         hits_dir = os.path.join(args.output_tmp, "dedegeneration", str(args.dedegeneration_iterations))
@@ -478,7 +443,7 @@ def main():
                 remainder = header.split("_", 1)[1] if header.startswith("H") and "_" in header else header
                 probe_id = remainder  # This is what modeling module will use as qseqid
                 # For de-degenerated outputs, remove degenerate-count prefix (D{num}_...) to recover original name
-                base_name = remainder.split("_", 1)[1] if remainder.startswith("D") and "_" in remainder else remainder
+                base_name = re.sub(r"^D\d+_", "", remainder) if args.dedegeneration_iterations else remainder
                 probe_hits[probe_id] = {
                     "true_hits": int(true_hits_map.get(base_name, 0)),
                     "false_hits": int(false_hits_map.get(base_name, 0))

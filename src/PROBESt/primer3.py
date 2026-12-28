@@ -26,6 +26,7 @@
 
 from Bio import SeqIO
 import os
+import shlex
 import subprocess
 
 
@@ -137,8 +138,8 @@ def primer2fasta(args, out_dir: str, probes: list) -> None:
 
     # Append additional sequences if provided
     if args.add_set:
-        add_fasta_cmd = f"cat {args.add_set} >> {output_fasta_path}"
-        subprocess.run(add_fasta_cmd, shell=True, executable="/bin/bash")
+        with open(output_fasta_path, "a") as out:
+            subprocess.run(["cat", "--", *args.add_set], stdout=out, check=True)
 
 
 def initial_set_generation(args, out_dir: str) -> None:
@@ -165,8 +166,7 @@ def initial_set_generation(args, out_dir: str) -> None:
 
     # Run Primer3
     primer3_output_path = os.path.join(out_dir, "output.p3")
-    primer3_cmd = f"{args.primer3} {template_path} --output {primer3_output_path}"
-    subprocess.run(primer3_cmd, shell=True, executable="/bin/bash")
+    subprocess.run([*shlex.split(args.primer3), template_path, "--output", primer3_output_path], check=True)
     print("Primer3 done")
 
     # Parse the Primer3 output and write to FASTA

@@ -33,8 +33,7 @@ with specific ones (ATGCU) and validates the results using BLAST and probe check
 """
 
 import os
-import subprocess
-import numpy as np
+from PROBESt.bash_wrappers import run_blast, run_probe_check
 import pandas as pd
 import re
 from typing import Dict, Tuple
@@ -118,8 +117,8 @@ def run_dedegeneration_iteration(
     input_fasta: str,
     output_dir: str,
     iteration: int,
-    blastn_cmd: str,
-    probe_check_cmd: str
+    blastn_cmd: list[str],
+    probe_check_cmd: list[str]
 ) -> Tuple[Dict[str, str], pd.Series]:
     """
     Run one iteration of the de-degeneration algorithm.
@@ -129,8 +128,8 @@ def run_dedegeneration_iteration(
         input_fasta: Path to input FASTA file
         output_dir: Output directory for this iteration
         iteration: Current iteration number
-        blastn_cmd: Pre-built blastn command string
-        probe_check_cmd: Pre-built probe_check command string
+        blastn_cmd: Pre-built blastn argument list
+        probe_check_cmd: Pre-built probe_check argument list
         
     Returns:
         Tuple of (sequences dictionary, probe_vals Series)
@@ -183,34 +182,13 @@ def run_dedegeneration_iteration(
         script_path=args.script_path
     )
     
-    # Run BLASTn against true base
-    blastn_iter = blastn_cmd + " -query " + os.path.join(output_dir, "merged.fa")
-    blastn_db = blastn_iter + " -db " + args.true_base + \
-        " > " + os.path.join(output_dir, "positive_hits.tsv")
-    subprocess.run(blastn_db, shell=True)
-    
-    neg_path = os.path.join(output_dir, "negative_hits.tsv")
-    if args.false_base:
-        for i, db_neg in enumerate(args.false_base):
-            redir = " > " if i == 0 else " >> "
-            blastn_db = blastn_iter + " -db " + db_neg + redir + neg_path
-            subprocess.run(blastn_db, shell=True)
-    else:
-        open(neg_path, "w").close()
-    
-    # Run probe check
-    probe_check_iter = probe_check_cmd + \
-        " -o " + os.path.join(output_dir, "clear_hits.tsv") + \
-        " -r " + os.path.join(output_dir, "probe_check/") + \
-        " -t " + os.path.join(output_dir, "positive_hits.tsv") + " " + \
-        os.path.join(output_dir, "negative_hits.tsv")
-    
-    subprocess.run(probe_check_iter, shell=True)
-    
+    run_blast(args, blastn_cmd, os.path.join(output_dir, "merged.fa"), output_dir)
+    run_probe_check(probe_check_cmd, output_dir)
+
     # Read probe check results
     try:
         probe_out = pd.read_table(os.path.join(output_dir, "clear_hits.tsv"),
-                                  sep=' ', header=None)
+                                  sep=r'\s+', header=None, dtype={0: str}, keep_default_na=False)
     except:
         raise InterruptedError(
             "Empty file after filtration in de-degeneration iteration, "
@@ -281,8 +259,6 @@ def run_dedegeneration(args, input_fasta: str, output_fasta: str) -> str:
         # Select best sequences based on:
         # 1. They passed probe_check (are in probe_vals)
         # 2. Fewer degenerate nucleotides is better
-        probe_list = list(set(probe_vals.index))
-        probe_list_hash = [hash(_) for _ in probe_list]
         
         # Read sequences and filter
         seqs_filtered = {}
@@ -295,7 +271,7 @@ def run_dedegeneration(args, input_fasta: str, output_fasta: str) -> str:
                 else:
                     line_clear = line_name
                 
-                if np.isin(hash(line_clear), probe_list_hash):
+                if line_clear in probe_vals.index:
                     keep = True
                 else:
                     keep = False

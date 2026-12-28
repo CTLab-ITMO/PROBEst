@@ -15,54 +15,43 @@
 # Example:
 #   ./prep_db.sh -n my_database -c contig_names.txt -t ./temp file1.fa.gz file2.fasta
 
-# Parse command-line options
-while getopts n:c:t: flag
-do
-    case "${flag}" in
-        n) database_name=${OPTARG};;  # Name of the BLAST database
-        c) contig_name=${OPTARG};;   # File to store contig names and sequence headers
-        t) tmp=${OPTARG};;           # Temporary directory (optional)
+set -euo pipefail
+
+while getopts n:c:t: flag; do
+    case "$flag" in
+        n) database_name=$OPTARG ;;
+        c) contig_name=$OPTARG ;;
+        t) tmp_root=$OPTARG ;;
+        *) exit 2 ;;
     esac
 done
-shift $(( OPTIND - 1 ))  # Shift arguments to process input files
+shift $((OPTIND - 1))
+: "${database_name:?Missing -n}" "${contig_name:?Missing -c}"
+if (( $# == 0 )); then echo "Missing FASTA files" >&2; exit 2; fi
 
-# Set default temporary directory if not provided
-if [ -z $tmp ]; then
-    tmp=./.tmp
-fi
-mkdir -p $tmp  # Create temporary directory if it doesn't exist
+dbdir=$(dirname -- "$database_name")
+tmp_root=${tmp_root:-$dbdir}
+mkdir -p -- "$dbdir" "$tmp_root" "$(dirname -- "$contig_name")"
+# Only remove the private directory we created, never the caller's -t directory.
+work=$(mktemp -d -- "$tmp_root/probest.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
 
-# Create directory for the BLAST database if it doesn't exist
-dbdir=$(echo $database_name | sed "s/\/.*/\//g")
-mkdir -p $dbdir
-
-# Process each input FASTA file
 for fname in "$@"; do
-    # Extract the base name of the file (without path and extension)
-    clear_name=$(echo $fname | sed "s/.*\///g" | sed "s/\..*//g")
-    echo "Processing $clear_name"
-
-    # Decompress gzipped files (if applicable)
+    name=${fname##*/}
+    name=${name%.gz}
+    name=${name%.*}
+    name=${name//[[:space:]]/_}
     if [[ $fname == *.gz ]]; then
-        zcat $fname |\
-            sed 's/ .*//g' >> $tmp/$clear_name.fa
+        gzip -dc -- "$fname"
     else
-        sed 's/ .*//g' $fname >> $tmp/$clear_name.fa
-    fi
-
-    # Extract sequence headers and prepend the clear_name for identification
-    grep "^>" $tmp/$clear_name.fa |\
-    sed "s/^>/${clear_name}\t/" >> $contig_name
+        cat -- "$fname"
+    fi | awk -v genome="$name" -v table="$work/contigs.tsv" '
+        /^>/ {print genome "\t" substr($1, 2) >> table; print $1; seen=1; next}
+        {print}
+        END {if (!seen) exit 1}
+    ' >> "$work/merged.fa"
 done
 
-# Merge all processed FASTA files into a single file
-cat $tmp/*.fa 1>> $tmp/merged.fa 2>/dev/null
-cat $tmp/*.fasta 1>> $tmp/merged.fa 2>/dev/null
-
-# Create a BLAST database from the merged FASTA file
-makeblastdb -in $tmp/merged.fa -out $database_name -dbtype nucl > /dev/null
-
-# Clean up temporary files and directory
-rm -r $tmp
-
-echo -e "BLAST database created successfully: $database_name \n"
+makeblastdb -in "$work/merged.fa" -out "$database_name" -dbtype nucl > /dev/null
+cat "$work/contigs.tsv" >> "$contig_name"
+echo "BLAST database created successfully: $database_name"

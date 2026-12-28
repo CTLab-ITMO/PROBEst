@@ -258,11 +258,7 @@ def prepare_bases_if_needed(
     os.makedirs(blast_db_dir, exist_ok=True)
 
     # One contig table for all JIT-prepared bases (same as repeated prep_db.sh -c file).
-    shared_contig_table = (
-        contig_table_path
-        if os.path.dirname(contig_table_path)
-        else os.path.join(blast_db_dir, contig_table_path)
-    )
+    shared_contig_table = contig_table_path
 
     # Process true base
     if is_fasta_directory(true_base):

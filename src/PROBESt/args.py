@@ -112,7 +112,7 @@ def arguments_parse():
 
     parser.add_argument("-a", "--algorithm",
                         required=False,
-                        default="FISH",
+                        default="FISH", choices=["FISH", "primer"],
                         help="Algorithm for probe generation. Options: 'FISH' (default) or 'primer'.")
 
     parser.add_argument("-ot", "--output_tmp",
@@ -148,7 +148,7 @@ def arguments_parse():
 
     parser.add_argument("-A", "--append",
                         required=False,
-                        default=True, type=bool,
+                        default=True, type=_str2bool,
                         help="Whether to append the best probes to the array in the evolutionary algorithm. Default is True.")
 
     # De-degeneration algorithm arguments
@@ -333,7 +333,15 @@ def arguments_parse():
                         help="Whether to apply AI-based filtration to probes. Default is True. Set to False to disable AI filtration.")
 
     args = parser.parse_args()
-    
+    if args.dedegeneration_iterations < 0 or args.set_size < 0:
+        parser.error("--dedegeneration_iterations and --set_size must be non-negative")
+    if args.iterations < 1 or args.top < 1:
+        parser.error("--iterations and --top must be positive")
+    if not 0 <= args.mutation_rate <= 1 or not 0 <= args.indel_rate <= 1:
+        parser.error("--mutation_rate and --indel_rate must be between 0 and 1")
+    if args.iterations > 1 and args.set_size > 0 and args.mutation_rate == 0:
+        parser.error("Generating mutations requires a positive --mutation_rate")
+
     # Correct args
     if args.false_base is None:
         args.false_base = []

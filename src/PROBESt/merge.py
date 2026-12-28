@@ -69,8 +69,7 @@ def merge(algo, input, output, tmp, NNN, script_path):
         print("Primers merged successfully.")
         return
 
-    fasta2table_command = f"bash {script_path}fasta2table.sh -i {input} -o {tmp}"
-    subprocess.run(fasta2table_command, shell=True)
+    subprocess.run(["bash", f"{script_path}fasta2table.sh", "-i", input, "-o", tmp], check=True)
 
     if algo == "primer":
         with open(tmp, "r") as fasta_table, open(output, "w") as output_fasta:

@@ -24,35 +24,47 @@
 # SOFTWARE.
 
 
+import os
+import shlex
 import subprocess
 
-def uniline_fasta(args, out):    
-    uniline = "bash " + args.script_path + "uniline_fa.sh"
-    uniline += " -i " + args.input
-    uniline += " -o " + out + "input.fa"
-    subprocess.run(uniline, shell=True)
 
-def blastn_function(args: list):
-    blastn_comand = args.blastn + " -num_threads " + \
-        args.threads + " -outfmt '6 qseqid sseqid evalue sstart send ppos mismatch' " + \
-        " -word_size " + args.word_size + \
-        " -reward " + args.reward + \
-        " -penalty " + args.penalty + \
-        " -gapopen " + args.gapopen + \
-        " -gapextend " + args.gapextend + \
-        " -evalue " + args.evalue
-
-    return blastn_comand
+def uniline_fasta(args, out):
+    subprocess.run(["bash", os.path.join(args.script_path, "uniline_fa.sh"),
+                    "-i", args.input, "-o", os.path.join(out, "input.fa")], check=True)
 
 
-def probe_check_function(args: list):
-    probe_check_comand = "bash " + args.script_path + "/probe_check.sh" + \
-        " -p " + args.script_path + "/probe_filt.py" + \
-        " -d " + args.contig_table + \
-        " -m " + str(args.top) + \
-        " -e " + args.max_mismatch + \
-        " -i " + args.min_ident + \
-        " -a " + args.multimap_max + \
-        " -b " + args.negative_max
-    
-    return probe_check_comand
+def blastn_function(args):
+    return [
+        *shlex.split(args.blastn), "-num_threads", args.threads,
+        "-outfmt", "6 qseqid sseqid evalue sstart send ppos mismatch",
+        "-word_size", args.word_size, "-reward", args.reward, "-penalty", args.penalty,
+        "-gapopen", args.gapopen, "-gapextend", args.gapextend, "-evalue", args.evalue,
+    ]
+
+
+def probe_check_function(args):
+    return [
+        "bash", os.path.join(args.script_path, "probe_check.sh"),
+        "-p", os.path.join(args.script_path, "probe_filt.py"),
+        "-d", args.contig_table, "-m", str(args.top), "-e", args.max_mismatch,
+        "-i", args.min_ident, "-a", args.multimap_max, "-b", args.negative_max,
+    ]
+
+
+def run_blast(args, command, query, output_dir):
+    query_cmd = [*command, "-query", query]
+    with open(os.path.join(output_dir, "positive_hits.tsv"), "w") as hits:
+        subprocess.run([*query_cmd, "-db", args.true_base], stdout=hits, check=True)
+    with open(os.path.join(output_dir, "negative_hits.tsv"), "w") as hits:
+        for db in args.false_base:
+            subprocess.run([*query_cmd, "-db", db], stdout=hits, check=True)
+
+
+def run_probe_check(command, output_dir):
+    subprocess.run([
+        *command, "-o", os.path.join(output_dir, "clear_hits.tsv"),
+        "-r", os.path.join(output_dir, "probe_check"),
+        "-t", os.path.join(output_dir, "positive_hits.tsv"),
+        os.path.join(output_dir, "negative_hits.tsv"),
+    ], check=True)

@@ -22,10 +22,10 @@ do
     esac
 done
 
-# Convert FASTA to tabular format
+set -eo pipefail
 
-awk 'BEGIN{RS=">"}{print ">"$1"\t"$2;}' $input |\
+awk 'BEGIN{RS=">"}{print ">"$1"\t"$2;}' "$input" |\
     sort |\
     sed 's/>\t.*//g' |\
     sed 's/\t/\n/g' |\
-    awk '!/^[[:space:]]*$/' > $output
+    awk '!/^[[:space:]]*$/' > "$output"

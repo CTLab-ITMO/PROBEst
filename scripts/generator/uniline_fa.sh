@@ -22,9 +22,14 @@ do
     esac
 done
 
-# Process the input FASTA file
+set -eo pipefail
+if [[ $input == *.gz ]]; then
+    gzip -dc -- "$input"
+else
+    cat -- "$input"
+fi |
 awk '/^>/ {printf("\n%s\n",$0);next; } { printf("%s",$0);}  END {printf("\n");}' \
-    < $input |\
+    |\
     sed "s/ .*//g" |\
     sed "s/>.*[|]/>/g" |\
-    sed '/^$/d' > $output 
+    sed '/^$/d' > "$output"
