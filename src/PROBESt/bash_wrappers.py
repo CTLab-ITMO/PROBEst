@@ -49,6 +49,7 @@ def probe_check_function(args):
         "-p", os.path.join(args.script_path, "probe_filt.py"),
         "-d", args.contig_table, "-m", str(args.top), "-e", args.max_mismatch,
         "-i", args.min_ident, "-a", args.multimap_max, "-b", args.negative_max,
+        "-g", args.algorithm,
     ]
 
 

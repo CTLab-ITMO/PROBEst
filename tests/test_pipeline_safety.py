@@ -20,12 +20,12 @@ def test_filter_keeps_whole_top_group_and_resets_exclusions(tmp_path):
     negatives = tmp_path / "negative"
     output = tmp_path / "clear"
 
-    def selected(negative_count):
+    def selected(negative_count, mode="FISH"):
         negatives.write_text("a c3 0 1 4 100 0\n" * negative_count)
         subprocess.run([
             "bash", SCRIPTS / "probe_check.sh", "-t", hits, "-o", output,
             "-d", contigs, "-p", SCRIPTS / "probe_filt.py", "-m", "1",
-            "-a", "1", "-b", "1", "-r", tmp_path / "reuse", negatives,
+            "-a", "1", "-b", "1", "-g", mode, "-r", tmp_path / "reuse", negatives,
         ], check=True)
         return [row.split()[0] for row in output.read_text().splitlines()]
 
@@ -33,6 +33,10 @@ def test_filter_keeps_whole_top_group_and_resets_exclusions(tmp_path):
     assert selected(1) == ["a", "a"]
     contigs.write_text("g1\tc1\ng1\tc2\n")
     assert selected(0) == ["b"]
+    assert selected(0, "primer") == ["b"]  # Two hits on the same strand
+    hits.write_text("a c1 0 1 4 100 0\na c1 0 18 15 100 0\nb c1 0 1 4 100 0\n")
+    assert selected(0, "primer") == ["a", "a"]
+    assert selected(0, "FISH") == ["b"]
     hits.write_text("")
     assert selected(0) == []
 

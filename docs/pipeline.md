@@ -153,7 +153,7 @@ For each iteration:
    - The [AI filter](AI.md) keeps probes whose mean score meets or exceeds the median across distinct probes.
 
 3. **Probe Filtering**
-   - Detects multimapping probes
+   - Checks the hit limit per genome. In primer mode the two strands are counted separately because the two primers share a query ID. This check alone does not establish a valid amplicon.
    - Filters based on specificity criteria
    - Calculates hit statistics
 

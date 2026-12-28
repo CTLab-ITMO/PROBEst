@@ -15,7 +15,8 @@
 #   <filter_files>:       Files containing false mappings (e.g., BLAST or alignment results for negative controls).
 #
 # Optional Arguments:
-#   -r <tmp_dir>:         Temporary directory for intermediate files (default: ./.tmp).
+#   -g <algorithm>:     FISH (default) or primer, where paired hits are counted per strand.
+#   -r <tmp_dir>:         Temporary directory for intermediate files (default: private temporary directory).
 #   -m <max_out>:         Maximum number of probes to output (default: no limit).
 #   -e <max_mismatch>:    Maximum allowed mismatches (default: 5).
 #   -i <min_ident>:       Minimum identity percentage (default: 90).
@@ -32,8 +33,10 @@ max_mismatch=5
 min_ident=90
 multimap_max=1
 negative_max=0
-while getopts t:o:p:d:r:m:e:i:a:b: flag; do
+algorithm=FISH
+while getopts t:o:p:d:r:m:e:i:a:b:g: flag; do
     case "$flag" in
+        g) algorithm=$OPTARG ;;
         t) true_file=$OPTARG ;;
         o) output=$OPTARG ;;
         p) path_to_filter_py=$OPTARG ;;
@@ -75,11 +78,13 @@ cut -d' ' -f1 "$tmp/sorted_1.tmp" | uniq -c |
 join "$tmp/sorted_1.tmp" "$tmp/count.tmp" |
     sort -k8,8nr -k1,1 > "$tmp/amount_sorted.tmp"
 
-# Join by contig, then count hits for each genome and probe.
+# A merged primer pair can map once on each strand of a genome.
+# Joined columns are contig, genome, query ID, e-value, start, end, identity, mismatches.
 sort -k2,2 "$tmp/sorted_1.tmp" > "$tmp/sorted_2.tmp"
 sort -k2,2 "$contig_table" > "$tmp/sorted_contig.tmp"
 join -1 2 -2 2 "$tmp/sorted_contig.tmp" "$tmp/sorted_2.tmp" |
-    awk '{print $2, $3}' | sort | uniq -c |
+    awk -v mode="$algorithm" '{print $2, $3, (mode == "primer" && $5+0 > $6+0)}' |
+    sort | uniq -c |
     awk -v limit="$multimap_max" '$1 > limit+0 {print $3}' >> "$tmp/remove.tmp"
 
 python "$path_to_filter_py" "$tmp/amount_sorted.tmp" "$tmp/remove.tmp" "$output" "${max_out:-$(wc -l < "$tmp/count.tmp")}"

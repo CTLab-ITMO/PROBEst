@@ -308,7 +308,7 @@ def arguments_parse():
     parser.add_argument("--multimap_max",
                         required=False,
                         default="1",
-                        help="Probe check template option: Maximum allowed multimapped hits. Default is 1.")
+                        help="Probe check template option: Maximum hits per genome (per strand for a primer pair). Default is 1.")
 
     parser.add_argument("--negative_max",
                         required=False,
