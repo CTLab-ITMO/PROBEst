@@ -27,24 +27,25 @@
 import random
 
 
-def mutate_position(x, mutrate, indelrate):  # issue: add indelrate to argparse
+def mutate_position(x, mutrate, indelrate=0.05):
     """
     Mutates a nucleotide based on a given mutation rate and indel rate.
 
-    This function simulates mutations in a nucleotide sequence. It can introduce
+    This function simulates mutations in a DNA nucleotide sequence. It can introduce
     substitutions, insertions, or deletions based on the provided mutation rate
     and indel rate.
 
     Args:
         x (str): The nucleotide to potentially mutate.
+        mutrate (float): Per-position mutation probability.
         indelrate (float, optional): The rate of insertions or deletions relative
-                                     to the mutation rate. Defaults to 0.1.
+                                     to the mutation rate. Defaults to 0.05.
 
     Returns:
         str: The mutated nucleotide or an empty string (for deletions).
     """
-    # Define the set of possible nucleotides, including ambiguous codes
-    nucleotide_code = "ATGCUWSMKRYBDHVN"
+    # Standard DNA + IUPAC ambiguity alphabet (exclude RNA 'U' to avoid chimeric DNA/RNA oligos)
+    nucleotide_code = "ATGCWSMKRYBDHVN"
 
     # Generate a random number to determine if a mutation occurs
     rstate = random.random()

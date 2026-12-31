@@ -393,16 +393,18 @@ def main():
         # We completed all iterations - seqs and probe_vals are already set from the last iteration
         print(f"\nCompleted all {args.iterations} iterations. Using final results.")
 
-    fasta = open(args.output + "/output.fa", "w")
-    for fname in sorted(seqs.keys()):
+    def _output_sort_key(fname: str):
+        base = re.sub(r'(_LEFT|_RIGHT)$', '', fname) if args.algorithm == 'primer' else fname
+        side_rank = 0 if fname.endswith('_LEFT') else (1 if fname.endswith('_RIGHT') else 0)
+        return (-int(probe_vals.loc[base]), base, side_rank, fname)
 
-        if args.algorithm == 'primer':
-            seqs_hits = str(probe_vals.loc[re.sub(r'(_LEFT|_RIGHT)$', '', fname)])
-        elif args.algorithm == 'FISH':
-            seqs_hits = str(probe_vals.loc[fname])
-        fasta.write(">"+"H"+seqs_hits+"_"+fname+"\n" + seqs[fname]+"\n")
-
-    fasta.close()
+    with open(args.output + "/output.fa", "w") as fasta:
+        for fname in sorted(seqs.keys(), key=_output_sort_key):
+            if args.algorithm == 'primer':
+                seqs_hits = str(probe_vals.loc[re.sub(r'(_LEFT|_RIGHT)$', '', fname)])
+            elif args.algorithm == 'FISH':
+                seqs_hits = str(probe_vals.loc[fname])
+            fasta.write(">" + "H" + seqs_hits + "_" + fname + "\n" + seqs[fname] + "\n")
 
     write_stats(stats, args.output)
     print("Done\n\nFinish")
@@ -425,7 +427,12 @@ def main():
         return df.iloc[:, 0].value_counts().to_dict()
 
     if args.dedegeneration_iterations > 0:
-        hits_dir = os.path.join(args.output_tmp, "dedegeneration", str(args.dedegeneration_iterations))
+        hits_dir = out_dir(final_iter)
+        for d_iter in range(args.dedegeneration_iterations, 0, -1):
+            cand_dir = os.path.join(args.output_tmp, "dedegeneration", str(d_iter))
+            if os.path.exists(os.path.join(cand_dir, "positive_hits.tsv")):
+                hits_dir = cand_dir
+                break
     else:
         hits_dir = out_dir(final_iter)
 
