@@ -69,9 +69,9 @@ PRIMER_RIGHT_0_SEQUENCE=GGCC
     }
 
 def test_primer_template(test_dir, mock_args):
-    """Test the primer_template function."""
-    # Set primer-specific arguments
-    mock_args.PRIMER_PICK_PRIMER = 1
+    """Test the primer_template function in paired PCR primer mode."""
+    mock_args.algorithm = "primer"
+    mock_args.PRIMER_PICK_PRIMER = 5  # Non-boolean positive integer should normalize to 1
     mock_args.PRIMER_OPT_SIZE = 20
     mock_args.PRIMER_MIN_SIZE = 18
     mock_args.PRIMER_MAX_SIZE = 22
@@ -112,8 +112,29 @@ PRIMER_EXPLAIN_FLAG=1
     # Verify the output matches the expected result
     assert result == expected_output, "Primer template output does not match expected result"
 
-def test_parse_primer3_output(test_dir):
-    """Test the parse_primer3_output function."""
+
+def test_primer_template_fish_internal_oligo(test_dir, mock_args):
+    """Test that FISH mode uses Primer3 internal oligo picking without PCR amplicon constraints."""
+    mock_args.algorithm = "FISH"
+    mock_args.PRIMER_PICK_PRIMER = 10
+    mock_args.PRIMER_OPT_SIZE = 25
+    mock_args.PRIMER_MIN_SIZE = 18
+    mock_args.PRIMER_MAX_SIZE = 30
+    mock_args.PRIMER_NUM_RETURN = 5
+
+    result = primer_template(test_dir["fasta_file"], mock_args)
+    assert "PRIMER_PICK_LEFT_PRIMER=0" in result
+    assert "PRIMER_PICK_RIGHT_PRIMER=0" in result
+    assert "PRIMER_PICK_INTERNAL_OLIGO=1" in result
+    assert "PRIMER_INTERNAL_OPT_SIZE=25" in result
+    assert "PRIMER_INTERNAL_MIN_SIZE=18" in result
+    assert "PRIMER_INTERNAL_MAX_SIZE=30" in result
+    assert "PRIMER_NUM_RETURN=5" in result
+    assert "PRIMER_PRODUCT_SIZE_RANGE" not in result
+
+
+def test_parse_primer3_output(test_dir, tmp_path):
+    """Test the parse_primer3_output function for paired primers and FISH internal oligos."""
     # Parse the Primer3 output file
     result = parse_primer3_output(test_dir["primer3_output_file"])
 
@@ -127,3 +148,15 @@ def test_parse_primer3_output(test_dir):
 
     # Verify the parsed output matches the expected result
     assert result == expected_output, "Parsed Primer3 output does not match expected result"
+
+    internal_out = tmp_path / "primer3_internal.txt"
+    internal_out.write_text(
+        "SEQUENCE_ID=seqA\n"
+        "PRIMER_INTERNAL_0_SEQUENCE=ACGTACGTACGTACGTACGT\n"
+        "PRIMER_INTERNAL_0_TM=59.2\n"
+        "PRIMER_INTERNAL_1_SEQUENCE=TGCATGCATGCATGCATGCA\n"
+    )
+    assert parse_primer3_output(str(internal_out)) == [
+        ("seqA", "0", "INTERNAL", "ACGTACGTACGTACGTACGT"),
+        ("seqA", "1", "INTERNAL", "TGCATGCATGCATGCATGCA"),
+    ]
