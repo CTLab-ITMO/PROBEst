@@ -233,8 +233,9 @@ def arguments_parse():
     # Primer3 template arguments
     parser.add_argument("--PRIMER_PICK_PRIMER",
                         required=False,
-                        default=10,
-                        help="Primer3 template option: Number of probes to pick. Default is 10.")
+                        default=1,
+                        type=int,
+                        help="Primer3 template option: Enable picking oligos/primers (0 or 1; positive values normalize to 1, while count is set by --PRIMER_NUM_RETURN). Default is 1.")
 
     parser.add_argument("--PRIMER_NUM_RETURN",
                         required=False,

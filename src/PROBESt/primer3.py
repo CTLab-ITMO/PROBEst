@@ -47,18 +47,34 @@ def primer_template(fasta_file: str, args) -> str:
     # Read sequences from the FASTA file
     sequences = list(SeqIO.parse(fasta_file, "fasta"))
     output = []
+    pick_flag = 1 if int(args.PRIMER_PICK_PRIMER) > 0 else 0
+    algo = getattr(args, "algorithm", "primer")
 
     # Iterate over each sequence in the FASTA file
     for record in sequences:
         # Extract the base filename without the extension and modifier
         seq_id = os.path.basename(fasta_file).replace(".exon.mod.fna", "")
 
-        # Generate the primer design template for the current sequence
-        template = f"""SEQUENCE_ID={seq_id}_{record.id}
+        # Generate the Primer3 template matching the selected algorithm
+        if algo == "FISH":
+            template = f"""SEQUENCE_ID={seq_id}_{record.id}
 SEQUENCE_TEMPLATE={record.seq}
 PRIMER_TASK=generic
-PRIMER_PICK_LEFT_PRIMER={args.PRIMER_PICK_PRIMER}
-PRIMER_PICK_RIGHT_PRIMER={args.PRIMER_PICK_PRIMER}
+PRIMER_PICK_LEFT_PRIMER=0
+PRIMER_PICK_RIGHT_PRIMER=0
+PRIMER_PICK_INTERNAL_OLIGO={pick_flag}
+PRIMER_INTERNAL_OPT_SIZE={args.PRIMER_OPT_SIZE}
+PRIMER_INTERNAL_MIN_SIZE={args.PRIMER_MIN_SIZE}
+PRIMER_INTERNAL_MAX_SIZE={args.PRIMER_MAX_SIZE}
+PRIMER_NUM_RETURN={args.PRIMER_NUM_RETURN}
+PRIMER_EXPLAIN_FLAG=1
+="""
+        else:
+            template = f"""SEQUENCE_ID={seq_id}_{record.id}
+SEQUENCE_TEMPLATE={record.seq}
+PRIMER_TASK=generic
+PRIMER_PICK_LEFT_PRIMER={pick_flag}
+PRIMER_PICK_RIGHT_PRIMER={pick_flag}
 PRIMER_PICK_INTERNAL_OLIGO=0
 PRIMER_OPT_SIZE={args.PRIMER_OPT_SIZE}
 PRIMER_MIN_SIZE={args.PRIMER_MIN_SIZE}
@@ -112,6 +128,12 @@ def parse_primer3_output(primer3_file: str) -> list:
                 primer_num = line.split("_")[2]
                 primer_seq = line.split("=")[1]
                 probes.append((sequence_id, primer_num, "RIGHT", primer_seq))
+
+            # Extract INTERNAL hybridization probe sequence (FISH mode)
+            if line.startswith("PRIMER_INTERNAL_") and line.split("=", 1)[0].endswith("_SEQUENCE"):
+                primer_num = line.split("_")[2]
+                primer_seq = line.split("=")[1]
+                probes.append((sequence_id, primer_num, "INTERNAL", primer_seq))
 
     return probes
 
