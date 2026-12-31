@@ -35,12 +35,17 @@ def uniline_fasta(args, out):
 
 
 def blastn_function(args):
-    return [
-        *shlex.split(args.blastn), "-num_threads", args.threads,
+    cmd = [
+        *shlex.split(args.blastn), "-num_threads", str(args.threads),
+        "-dust", "no", "-soft_masking", "false",
         "-outfmt", "6 qseqid sseqid evalue sstart send ppos mismatch",
-        "-word_size", args.word_size, "-reward", args.reward, "-penalty", args.penalty,
-        "-gapopen", args.gapopen, "-gapextend", args.gapextend, "-evalue", args.evalue,
+        "-word_size", str(args.word_size), "-reward", str(args.reward), "-penalty", str(args.penalty),
+        "-gapopen", str(args.gapopen), "-gapextend", str(args.gapextend), "-evalue", str(args.evalue),
     ]
+    if getattr(args, "algorithm", "FISH") == "FISH":
+        qcov = getattr(args, "min_qcov", "75")
+        cmd.extend(["-qcov_hsp_perc", str(qcov)])
+    return cmd
 
 
 def probe_check_function(args):

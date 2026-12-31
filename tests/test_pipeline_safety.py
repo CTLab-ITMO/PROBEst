@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from PROBESt.bash_wrappers import run_blast
+from PROBESt.bash_wrappers import blastn_function, run_blast
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts" / "generator"
 
@@ -79,3 +79,25 @@ def test_cli_honors_false_and_rejects_impossible_mutations(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         arguments_parse()
     assert exc.value.code == 2
+
+
+def test_blastn_function_disables_dust_and_enforces_qcov_for_fish_only():
+    base = dict(
+        blastn="blastn",
+        threads="2",
+        word_size="7",
+        reward="3",
+        penalty="-3",
+        gapopen="6",
+        gapextend="3",
+        evalue="1",
+    )
+    fish_cmd = blastn_function(SimpleNamespace(**base, algorithm="FISH"))
+    assert "-dust" in fish_cmd and fish_cmd[fish_cmd.index("-dust") + 1] == "no"
+    assert "-soft_masking" in fish_cmd and fish_cmd[fish_cmd.index("-soft_masking") + 1] == "false"
+    assert "-qcov_hsp_perc" in fish_cmd and fish_cmd[fish_cmd.index("-qcov_hsp_perc") + 1] == "75"
+
+    # Merged LEFT + N*10 + RIGHT primer queries align as half-length HSPs, so primer mode must not set qcov
+    primer_cmd = blastn_function(SimpleNamespace(**base, algorithm="primer"))
+    assert "-dust" in primer_cmd
+    assert "-qcov_hsp_perc" not in primer_cmd
