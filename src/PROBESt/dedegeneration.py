@@ -185,17 +185,22 @@ def run_dedegeneration_iteration(
     run_blast(args, blastn_cmd, os.path.join(output_dir, "merged.fa"), output_dir)
     run_probe_check(probe_check_cmd, output_dir)
 
-    # Read probe check results
+    # Read probe check results; return an empty Series instead of crashing when
+    # a de-degeneration iteration filters out all candidates so the caller can
+    # retain the last valid iteration (or fall back to the input probes).
+    clear_hits_path = os.path.join(output_dir, "clear_hits.tsv")
+    if not os.path.exists(clear_hits_path) or os.path.getsize(clear_hits_path) == 0:
+        return seqs_dedegen, pd.Series(dtype=int)
     try:
-        probe_out = pd.read_table(os.path.join(output_dir, "clear_hits.tsv"),
+        probe_out = pd.read_table(clear_hits_path,
                                   sep=r'\s+', header=None, dtype={0: str}, keep_default_na=False)
-    except:
-        raise InterruptedError(
-            "Empty file after filtration in de-degeneration iteration, "
-            "try to use other probe_check properties and review false databases")
-    
+    except (pd.errors.EmptyDataError, FileNotFoundError):
+        return seqs_dedegen, pd.Series(dtype=int)
+
+    if probe_out.empty:
+        return seqs_dedegen, pd.Series(dtype=int)
     probe_vals = probe_out.iloc[:, 0].value_counts()
-    
+
     return seqs_dedegen, probe_vals
 
 
@@ -229,109 +234,96 @@ def run_dedegeneration(args, input_fasta: str, output_fasta: str) -> str:
     current_fasta = input_fasta
     all_stats = {}
     seqs_selected = {}
-    probe_vals = pd.Series(dtype=int)
-    
+    last_valid_probe_vals = pd.Series(dtype=int)
+
     # Run de-degeneration iterations
     for dedeg_iter in range(1, args.dedegeneration_iterations + 1):
         print(f"\nDe-degeneration iteration {dedeg_iter} ----")
-        
+
         iter_dir = os.path.join(dedegen_tmp_dir, str(dedeg_iter))
         seqs_dedegen, probe_vals = run_dedegeneration_iteration(
             args, current_fasta, iter_dir, dedeg_iter,
             blastn_cmd, probe_check_cmd
         )
-        
+
+        if len(probe_vals) == 0:
+            print(f"Warning: De-degeneration iteration {dedeg_iter} produced no valid probes; stopping early.")
+            break
+
         # Calculate stats
-        if len(probe_vals) > 0:
-            max_hits = probe_vals.iloc[0]
-            mean_hits = round(sum(probe_vals) / len(probe_vals), 1)
-        else:
-            max_hits = 0
-            mean_hits = 0
-        
+        max_hits = probe_vals.iloc[0]
+        mean_hits = round(sum(probe_vals) / len(probe_vals), 1)
+
         all_stats[dedeg_iter] = {
             'max_hits': max_hits,
             'mean_hits': mean_hits
         }
         print(f"Maximum hits: {max_hits}")
         print(f"Mean hits: {mean_hits}")
-        
-        # Select best sequences based on:
-        # 1. They passed probe_check (are in probe_vals)
-        # 2. Fewer degenerate nucleotides is better
-        
-        # Read sequences and filter
+
+        # Read sequences and filter to those passing probe_check
         seqs_filtered = {}
-        fasta = open(os.path.join(iter_dir, "output.fa"), "r")
-        for iter_line, line in enumerate(fasta):
-            if iter_line % 2 == 0:
-                line_name = line[1:-1]
-                if args.algorithm == 'primer':
-                    line_clear = re.sub(r'(_LEFT|_RIGHT)$', '', line_name)
+        with open(os.path.join(iter_dir, "output.fa"), "r") as fasta:
+            for iter_line, line in enumerate(fasta):
+                if iter_line % 2 == 0:
+                    line_name = line[1:-1]
+                    if args.algorithm == 'primer':
+                        line_clear = re.sub(r'(_LEFT|_RIGHT)$', '', line_name)
+                    else:
+                        line_clear = line_name
+                    keep = line_clear in probe_vals.index
                 else:
-                    line_clear = line_name
-                
-                if line_clear in probe_vals.index:
-                    keep = True
-                else:
-                    keep = False
-            else:
-                if keep:
-                    seqs_filtered[line_name] = line[:-1]
-        fasta.close()
-        
-        # Sort sequences by number of degenerate nucleotides (ascending)
-        # and by number of hits (descending)
+                    if keep:
+                        seqs_filtered[line_name] = line[:-1]
+
         seqs_with_scores = []
         for seq_name, seq in seqs_filtered.items():
             deg_count = count_degenerate_nucleotides(seq)
-            if args.algorithm == 'primer':
-                seq_key = re.sub(r'(_LEFT|_RIGHT)$', '', seq_name)
-            else:
-                seq_key = seq_name
-            
-            if seq_key in probe_vals.index:
-                hits = probe_vals.loc[seq_key]
-            else:
-                hits = 0
-            
+            seq_key = re.sub(r'(_LEFT|_RIGHT)$', '', seq_name) if args.algorithm == 'primer' else seq_name
+            hits = int(probe_vals.loc[seq_key]) if seq_key in probe_vals.index else 0
             seqs_with_scores.append((seq_name, seq, deg_count, hits))
-        
-        # Sort: first by degenerate count (ascending), then by hits (descending)
-        seqs_with_scores.sort(key=lambda x: (x[2], -x[3]))
-        
-        # Select top sequences (those with fewest degenerate nucleotides)
-        # Keep sequences that passed filtering
-        seqs_selected = {}
+
+        # Prioritize target coverage (descending hits), then lower degeneracy (ascending)
+        seqs_with_scores.sort(key=lambda x: (-x[3], x[2], x[0]))
+
+        iter_selected = {}
+        seen_fish_seqs = set()
         for seq_name, seq, deg_count, hits in seqs_with_scores:
+            seq_key = re.sub(r'(_LEFT|_RIGHT)$', '', seq_name) if args.algorithm == 'primer' else seq_name
+            if seq_key not in probe_vals.index:
+                continue
             if args.algorithm == 'primer':
-                seq_key = re.sub(r'(_LEFT|_RIGHT)$', '', seq_name)
+                if seq_name not in iter_selected:
+                    iter_selected[seq_name] = seq
             else:
-                seq_key = seq_name
-            
-            # Only keep if it passed probe check and we don't have too many already
-            if seq_key in probe_vals.index:
-                # Keep if we haven't seen this sequence key before
-                if seq_key not in [re.sub(r'(_LEFT|_RIGHT)$', '', k) if args.algorithm == 'primer' 
-                                  else k for k in seqs_selected.keys()]:
-                    seqs_selected[seq_name] = seq
-        
+                norm_seq = seq.upper()
+                if norm_seq not in seen_fish_seqs:
+                    seen_fish_seqs.add(norm_seq)
+                    iter_selected[seq_name] = seq
+
+        if not iter_selected:
+            print(f"Warning: No sequences retained at de-degeneration iteration {dedeg_iter}; stopping early.")
+            break
+
+        seqs_selected = iter_selected
+        last_valid_probe_vals = probe_vals
+
         # Update current_fasta for next iteration
         if dedeg_iter < args.dedegeneration_iterations:
             current_fasta = os.path.join(iter_dir, "selected.fa")
-            fasta = open(current_fasta, "w")
-            for fname in seqs_selected.keys():
-                fasta.write(">" + fname + "\n" + seqs_selected[fname] + "\n")
-            fasta.close()
-        
+            with open(current_fasta, "w") as fasta:
+                for fname in seqs_selected.keys():
+                    fasta.write(">" + fname + "\n" + seqs_selected[fname] + "\n")
+
         print(f"Selected {len(seqs_selected)} sequences")
         print("Done")
-    
+
+    probe_vals = last_valid_probe_vals
+
     # If no sequences were selected, use original input
     if len(seqs_selected) == 0:
         print("Warning: No sequences passed de-degeneration filtering. Using original sequences.")
         seqs_selected = read_fasta_sequences(input_fasta, args.algorithm)
-        # Create empty probe_vals if needed
         if len(probe_vals) == 0:
             probe_vals = pd.Series(index=list(seqs_selected.keys()), data=0)
     
